@@ -6,6 +6,12 @@ The monorepo uses one product version for the backend and frontend. Component
 changelogs under `backend/` and `frontend/` remain available as historical
 records for releases before the migration.
 
+## v3.11.0 (2026-11-29)
+
+### Feat
+
+- **blik**: assign existing counterparties from Alior statements (#170)
+
 ## v3.10.0 (2026-11-26)
 
 ### Feat
