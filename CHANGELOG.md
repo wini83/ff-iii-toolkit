@@ -6,6 +6,12 @@ The monorepo uses one product version for the backend and frontend. Component
 changelogs under `backend/` and `frontend/` remain available as historical
 records for releases before the migration.
 
+## v3.11.1 (2026-12-02)
+
+### Fix
+
+- **deps**: bump opentelemetry-api (#176)
+
 ## v3.11.0 (2026-11-29)
 
 ### Feat
