@@ -1,0 +1,297 @@
+"""Read and validate the text-based Alior account statement layout."""
+
+import re
+from bisect import bisect_right
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from io import BytesIO
+from os import PathLike
+from typing import BinaryIO
+
+import pdfplumber
+from pdfplumber.page import Page
+
+from services.csv_reader import parse_amount
+
+_DATE = r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}"
+_MONEY = r"[+\-−]?(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+),[0-9]{2}"
+_ACCOUNT = r"(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6})(?![0-9])"
+_PERIOD = rf"^Wyciąg za okres: *({_DATE}) *[-–] *({_DATE})$"
+_PAGE_NUMBER = r"^Strona ([1-9][0-9]*) z ([1-9][0-9]*)$"
+_STATEMENT_TITLE = "Wyciąg z rachunku bankowego"
+_OPERATIONS_HEADER = "DATA KSIĘGOWANIA OPIS KWOTA SALDO"
+_APPENDIX_TITLE = "Zestawienie opłat"
+_APPENDIX_CONTINUATION = "Szczegółowe zestawienie zapłaconych opłat za rachunek"
+
+# Coordinates in PDF points for the Alior A4 statement. The row rules span
+# the table, but its four columns have no internal vertical rules.
+_LEFT, _RIGHT = 70.5, 565.5
+_COLUMN_STARTS = (160, 430, 498)
+
+
+class AliorPdfParseError(ValueError):
+    """A statement cannot be read or its printed balances disagree."""
+
+    def __init__(self, page: int, message: str) -> None:
+        self.page = page
+        super().__init__(f"Page {page}: {message}")
+
+
+@dataclass(frozen=True, slots=True)
+class AliorOperation:
+    booking_date: date
+    operation_date: date | None
+    amount: Decimal
+    description: str
+    counterparty_account: str | None
+    running_balance: Decimal
+    page: int
+
+
+@dataclass(frozen=True, slots=True)
+class AliorStatement:
+    account: str
+    currency: str
+    date_from: date
+    date_to: date
+    opening_balance: Decimal
+    closing_balance: Decimal
+    operations: tuple[AliorOperation, ...]
+
+
+def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
+    """Read one Alior statement in PDF order and verify each booked balance.
+
+    Booking dates must be within the statement period. Operation dates can
+    precede it. Optional fee-summary appendix pages carry separate numbering.
+    Descriptions include the original detail lines, including any names,
+    merchant text, payment references and account evidence printed by Alior.
+    """
+    try:
+        document = pdfplumber.open(
+            BytesIO(source) if isinstance(source, bytes) else source
+        )
+    except Exception:
+        raise AliorPdfParseError(1, "cannot open the PDF") from None
+
+    with document as pdf:
+        try:
+            pages = pdf.pages
+        except Exception:
+            raise AliorPdfParseError(1, "cannot read PDF pages") from None
+        if not pages:
+            raise AliorPdfParseError(1, "PDF contains no pages")
+
+        first = _page_text(pages[0])
+        date_from, date_to = _statement_period(first, 1)
+        statement_pages = _numbering(first, 1)[1]
+        account = _required(
+            rf"\bNumer rachunku: *({_ACCOUNT})(?= |$)", first, 1, "account number"
+        )[1]
+        currency = _required(
+            r"\bWaluta rachunku: *([A-Z]{3})(?= |$)", first, 1, "account currency"
+        )[1]
+        opening = _money(
+            _required(
+                rf"\bSaldo początkowe: *({_MONEY})$", first, 1, "opening balance"
+            )[1]
+        )
+        closing = _money(
+            _required(rf"\bSaldo końcowe: *({_MONEY})$", first, 1, "closing balance")[1]
+        )
+
+        operations: list[AliorOperation] = []
+        balance = opening
+        appendix_pages = len(pages) - statement_pages
+        for number, page in enumerate(pages, start=1):
+            try:
+                page_text = first if number == 1 else _page_text(page)
+                if number > statement_pages:
+                    _validate_appendix(
+                        page_text, number, number - statement_pages, appendix_pages
+                    )
+                    continue
+                if (
+                    _STATEMENT_TITLE not in page_text.splitlines()
+                    or _numbering(page_text, number) != (number, statement_pages)
+                    or _statement_period(page_text, number) != (date_from, date_to)
+                ):
+                    raise AliorPdfParseError(
+                        number, "statement header or page sequence differs"
+                    )
+                for operation in _page_operations(page, page_text, number):
+                    if not date_from <= operation.booking_date <= date_to:
+                        raise AliorPdfParseError(
+                            number, "booking date outside the statement period"
+                        )
+                    balance += operation.amount
+                    if balance != operation.running_balance:
+                        raise AliorPdfParseError(
+                            number,
+                            f"running balance mismatch at operation {len(operations) + 1}",
+                        )
+                    operations.append(operation)
+            finally:
+                page.close()
+
+        if statement_pages > len(pages):
+            raise AliorPdfParseError(len(pages) + 1, "missing statement page")
+        if balance != closing:
+            raise AliorPdfParseError(
+                statement_pages,
+                "computed balance does not match the closing balance on page 1",
+            )
+        return AliorStatement(
+            account=account.replace(" ", ""),
+            currency=currency,
+            date_from=date_from,
+            date_to=date_to,
+            opening_balance=opening,
+            closing_balance=closing,
+            operations=tuple(operations),
+        )
+
+
+def _page_text(page: Page) -> str:
+    try:
+        text = page.extract_text()
+    except Exception:
+        raise AliorPdfParseError(page.page_number, "cannot extract PDF text") from None
+    if not text.strip():
+        raise AliorPdfParseError(page.page_number, "page has no extractable text")
+    return "\n".join(" ".join(line.split()) for line in text.splitlines())
+
+
+def _required(pattern: str, text: str, page: int, field: str) -> re.Match[str]:
+    match = re.search(pattern, text, re.MULTILINE)
+    if match is None:
+        raise AliorPdfParseError(page, f"missing or invalid {field}")
+    return match
+
+
+def _numbering(text: str, page: int) -> tuple[int, int]:
+    match = _required(_PAGE_NUMBER, text, page, "printed page number")
+    return int(match[1]), int(match[2])
+
+
+def _validate_appendix(text: str, page: int, index: int, total: int) -> None:
+    title = _APPENDIX_TITLE if index == 1 else _APPENDIX_CONTINUATION
+    if title not in text.splitlines() or _numbering(text, page) != (index, total):
+        raise AliorPdfParseError(page, "unexpected page after the statement")
+
+
+def _statement_period(text: str, page: int) -> tuple[date, date]:
+    match = _required(_PERIOD, text, page, "statement period")
+    start, end = _date(match[1], page), _date(match[2], page)
+    if start > end:
+        raise AliorPdfParseError(page, "statement period ends before it starts")
+    return start, end
+
+
+def _date(value: str, page: int) -> date:
+    if re.fullmatch(_DATE, value):
+        try:
+            return date.fromisoformat(value.replace(".", "-"))
+        except ValueError:
+            pass
+    raise AliorPdfParseError(page, "invalid calendar date")
+
+
+def _money(value: str) -> Decimal:
+    return parse_amount(value.replace("−", "-"))
+
+
+def _page_operations(page: Page, text: str, number: int) -> list[AliorOperation]:
+    if number == 1 and _OPERATIONS_HEADER not in text.splitlines():
+        raise AliorPdfParseError(number, "missing Alior operations header")
+    try:
+        lines, words = page.lines, page.extract_words()
+    except Exception:
+        raise AliorPdfParseError(
+            number, "cannot extract the operations table"
+        ) from None
+
+    left = [
+        line
+        for line in lines
+        if abs(line["x0"] - _LEFT) <= 1 and line["width"] == 0 and line["height"] > 0
+    ]
+    right = [
+        line
+        for line in lines
+        if abs(line["x0"] - _RIGHT) <= 1 and line["width"] == 0 and line["height"] > 0
+    ]
+    if (
+        len(left) != 1
+        or len(right) != 1
+        or any(abs(left[0][edge] - right[0][edge]) > 1 for edge in ("top", "bottom"))
+    ):
+        raise AliorPdfParseError(number, "missing or invalid operations table frame")
+    top, bottom = left[0]["top"], left[0]["bottom"]
+    rules = sorted(
+        {
+            line["top"]
+            for line in lines
+            if line["height"] == 0
+            and abs(line["x0"] - _LEFT) <= 1
+            and abs(line["x1"] - _RIGHT) <= 1
+            and top + 1 < line["top"] < bottom - 1
+        }
+    )
+    rows: dict[int, list[dict]] = {}
+    for word in words:
+        if top <= word["top"] < bottom and _LEFT - 1 <= word["x0"] < _RIGHT:
+            rows.setdefault(bisect_right(rules, word["top"]), []).append(word)
+    return [_operation(rows[index], number) for index in sorted(rows)]
+
+
+def _operation(words: list[dict], page: int) -> AliorOperation:
+    columns: list[list[dict]] = [[], [], [], []]
+    for word in words:
+        columns[bisect_right(_COLUMN_STARTS, word["x0"])].append(word)
+    dates, description, amounts, balances = map(_column_lines, columns)
+    if not 1 <= len(dates) <= 2 or not description:
+        raise AliorPdfParseError(page, "invalid operation dates or missing description")
+    if any(
+        len(values) != 1 or not re.fullmatch(_MONEY, values[0])
+        for values in (amounts, balances)
+    ):
+        raise AliorPdfParseError(
+            page, "missing or invalid operation amount or running balance"
+        )
+    booking_top, amount_top, balance_top = (
+        min(word["top"] for word in columns[index]) for index in (0, 2, 3)
+    )
+    if (
+        max(booking_top, amount_top, balance_top)
+        - min(booking_top, amount_top, balance_top)
+        > 3
+    ):
+        raise AliorPdfParseError(
+            page, "booking date and amounts are on different lines"
+        )
+
+    details = " ".join(description[1:])
+    account = re.match(rf"(?:PL *)?({_ACCOUNT})(?= |$)", details)
+    return AliorOperation(
+        booking_date=_date(dates[0], page),
+        operation_date=_date(dates[1], page) if len(dates) == 2 else None,
+        amount=_money(amounts[0]),
+        description=" ".join(description),
+        counterparty_account=account[1].replace(" ", "") if account else None,
+        running_balance=_money(balances[0]),
+        page=page,
+    )
+
+
+def _column_lines(words: list[dict]) -> list[str]:
+    lines: list[list[dict]] = []
+    for word in sorted(words, key=lambda word: word["top"]):
+        if not lines or word["top"] - lines[-1][0]["top"] > 3:
+            lines.append([])
+        lines[-1].append(word)
+    return [
+        " ".join(word["text"] for word in sorted(line, key=lambda word: word["x0"]))
+        for line in lines
+    ]
