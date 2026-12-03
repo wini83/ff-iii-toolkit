@@ -19,6 +19,7 @@ _MONEY = r"[+\-−]?(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+),[0-9]{2}"
 _ACCOUNT = r"(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6})(?![0-9])"
 _PERIOD = rf"^Wyciąg za okres: *({_DATE}) *[-–] *({_DATE})$"
 _PAGE_NUMBER = r"^Strona ([1-9][0-9]*) z ([1-9][0-9]*)$"
+_STATEMENT_NUMBER = r"^Nr wyciągu: *([^\s]+)$"
 _STATEMENT_TITLE = "Wyciąg z rachunku bankowego"
 _OPERATIONS_HEADER = "DATA KSIĘGOWANIA OPIS KWOTA SALDO"
 _APPENDIX_TITLE = "Zestawienie opłat"
@@ -84,23 +85,30 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
             raise AliorPdfParseError(1, "PDF contains no pages")
 
         first = _page_text(pages[0])
-        date_from, date_to = _statement_period(first, 1)
-        statement_pages = _numbering(first, 1)[1]
+        first_frame = _table_frame(pages[0], 1)
+        header = _statement_header(pages[0], first_frame[0])
+        date_from, date_to = _statement_period(header, 1)
+        statement_pages = _numbering(header, 1)[1]
+        statement_number = _statement_number(header)
         account = _required(
-            rf"\bNumer rachunku: *({_ACCOUNT})(?= |$)", first, 1, "account number"
+            rf"\bNumer rachunku: *({_ACCOUNT})(?= |$)", header, 1, "account number"
         )[1]
         currency = _required(
-            r"\bWaluta rachunku: *([A-Z]{3})(?= |$)", first, 1, "account currency"
+            r"\bWaluta rachunku: *([A-Z]{3})(?= |$)", header, 1, "account currency"
         )[1]
         opening = _money(
             _required(
-                rf"\bSaldo początkowe: *({_MONEY})$", first, 1, "opening balance"
+                rf"\bSaldo początkowe: *({_MONEY})$", header, 1, "opening balance"
             )[1]
         )
         closing = _money(
-            _required(rf"\bSaldo końcowe: *({_MONEY})$", first, 1, "closing balance")[1]
+            _required(rf"\bSaldo końcowe: *({_MONEY})$", header, 1, "closing balance")[
+                1
+            ]
         )
 
+        expected_credits = _printed_total(header, "Suma uznań")
+        expected_debits = _printed_total(header, "Suma obciążeń")
         operations: list[AliorOperation] = []
         balance = opening
         appendix_pages = len(pages) - statement_pages
@@ -112,15 +120,24 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
                         page_text, number, number - statement_pages, appendix_pages
                     )
                     continue
+                frame = first_frame if number == 1 else _table_frame(page, number)
+                page_header = (
+                    header if number == 1 else _statement_header(page, frame[0])
+                )
                 if (
-                    _STATEMENT_TITLE not in page_text.splitlines()
-                    or _numbering(page_text, number) != (number, statement_pages)
-                    or _statement_period(page_text, number) != (date_from, date_to)
+                    _STATEMENT_TITLE not in page_header.splitlines()
+                    or _numbering(page_header, number) != (number, statement_pages)
+                    or _statement_period(page_header, number) != (date_from, date_to)
                 ):
                     raise AliorPdfParseError(
                         number, "statement header or page sequence differs"
                     )
-                for operation in _page_operations(page, page_text, number):
+                page_statement_number = _statement_number(page_header)
+                if page_statement_number is not None:
+                    if statement_number not in (None, page_statement_number):
+                        raise AliorPdfParseError(number, "statement number differs")
+                    statement_number = page_statement_number
+                for operation in _page_operations(page, page_text, number, frame):
                     if not date_from <= operation.booking_date <= date_to:
                         raise AliorPdfParseError(
                             number, "booking date outside the statement period"
@@ -142,6 +159,19 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
                 statement_pages,
                 "computed balance does not match the closing balance on page 1",
             )
+        if (
+            expected_credits is not None
+            and sum(op.amount for op in operations if op.amount > 0) != expected_credits
+        ):
+            raise AliorPdfParseError(
+                1, "computed credits do not match the printed total"
+            )
+        if expected_debits is not None and -sum(
+            op.amount for op in operations if op.amount < 0
+        ) != abs(expected_debits):
+            raise AliorPdfParseError(
+                1, "computed debits do not match the printed total"
+            )
         return AliorStatement(
             account=account.replace(" ", ""),
             currency=currency,
@@ -161,6 +191,24 @@ def _page_text(page: Page) -> str:
     if not text.strip():
         raise AliorPdfParseError(page.page_number, "page has no extractable text")
     return "\n".join(" ".join(line.split()) for line in text.splitlines())
+
+
+def _statement_header(page: Page, table_top: float) -> str:
+    x0, top, x1, _ = page.bbox
+    return _page_text(page.within_bbox((x0, top, x1, table_top)))
+
+
+def _statement_number(header: str) -> str | None:
+    match = re.search(_STATEMENT_NUMBER, header, re.MULTILINE)
+    return match[1] if match else None
+
+
+def _printed_total(header: str, label: str) -> Decimal | None:
+    prefix = rf"\b{re.escape(label)}:"
+    if not re.search(prefix, header):
+        return None
+    match = _required(rf"{prefix} *({_MONEY})(?= |$)", header, 1, label)
+    return _money(match[1])
 
 
 def _required(pattern: str, text: str, page: int, field: str) -> re.Match[str]:
@@ -202,11 +250,9 @@ def _money(value: str) -> Decimal:
     return parse_amount(value.replace("−", "-"))
 
 
-def _page_operations(page: Page, text: str, number: int) -> list[AliorOperation]:
-    if number == 1 and _OPERATIONS_HEADER not in text.splitlines():
-        raise AliorPdfParseError(number, "missing Alior operations header")
+def _table_frame(page: Page, number: int) -> tuple[float, float]:
     try:
-        lines, words = page.lines, page.extract_words()
+        lines = page.lines
     except Exception:
         raise AliorPdfParseError(
             number, "cannot extract the operations table"
@@ -228,11 +274,26 @@ def _page_operations(page: Page, text: str, number: int) -> list[AliorOperation]
         or any(abs(left[0][edge] - right[0][edge]) > 1 for edge in ("top", "bottom"))
     ):
         raise AliorPdfParseError(number, "missing or invalid operations table frame")
-    top, bottom = left[0]["top"], left[0]["bottom"]
+    return left[0]["top"], left[0]["bottom"]
+
+
+def _page_operations(
+    page: Page, text: str, number: int, frame: tuple[float, float]
+) -> list[AliorOperation]:
+    if number == 1 and _OPERATIONS_HEADER not in text.splitlines():
+        raise AliorPdfParseError(number, "missing Alior operations header")
+    try:
+        words = page.extract_words()
+    except Exception:
+        raise AliorPdfParseError(
+            number, "cannot extract the operations table"
+        ) from None
+
+    top, bottom = frame
     rules = sorted(
         {
             line["top"]
-            for line in lines
+            for line in page.lines
             if line["height"] == 0
             and abs(line["x0"] - _LEFT) <= 1
             and abs(line["x1"] - _RIGHT) <= 1
@@ -243,6 +304,13 @@ def _page_operations(page: Page, text: str, number: int) -> list[AliorOperation]
     for word in words:
         if top <= word["top"] < bottom and _LEFT - 1 <= word["x0"] < _RIGHT:
             rows.setdefault(bisect_right(rules, word["top"]), []).append(word)
+    # Each internal separator closes an operation row. The open band below
+    # the last separator can be unused space in Alior's table frame.
+    for index in range(len(rules)):
+        if index not in rows:
+            raise AliorPdfParseError(
+                number, f"operation row {index + 1} has no extractable text"
+            )
     return [_operation(rows[index], number) for index in sorted(rows)]
 
 

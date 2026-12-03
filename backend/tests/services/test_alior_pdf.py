@@ -16,7 +16,7 @@ def _pdf(streams: list[list[str]]) -> bytes:
         b"",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
         b"/Encoding << /BaseEncoding /WinAnsiEncoding "
-        b"/Differences [179 /lslash 185 /aogonek 202 /Eogonek "
+        b"/Differences [179 /lslash 185 /aogonek 191 /zdotaccent 202 /Eogonek "
         b"234 /eogonek 241 /nacute] >> >>",
     ]
     page_ids = []
@@ -62,8 +62,10 @@ def _statement_page(
     total: int,
     rows: list[tuple[str, str, str, str, str]],
     closing: str = "1 047,66",
+    statement_number: str = "10",
 ) -> list[str]:
     commands = [
+        _text(70, 810, f"Nr wyciągu: {statement_number}"),
         _text(70, 795, "Wyciąg za okres: 2026.09.01 - 2026.09.30"),
         _text(70, 775, f"Strona {index} z {total}"),
         _text(70, 760, "Wyciąg z rachunku bankowego"),
@@ -222,3 +224,87 @@ def test_accepts_empty_period_with_equal_balances():
 def test_rejects_non_pdf():
     with pytest.raises(AliorPdfParseError, match="Page 1: cannot open the PDF"):
         parse_pdf(b"invalid")
+
+
+def test_rejects_counterparty_number_in_place_of_statement_account():
+    page = _statement_page(
+        1,
+        1,
+        [
+            (
+                "2026.09.01",
+                "",
+                f"PRZELEW\nNumer rachunku: {COUNTERPARTY}",
+                "+50,00",
+                "1 050,00",
+            ),
+        ],
+        closing="1 050,00",
+    )
+    page.remove(_text(70, 555, f"Numer rachunku: {ACCOUNT}"))
+
+    with pytest.raises(
+        AliorPdfParseError, match="Page 1: missing or invalid account number"
+    ):
+        parse_pdf(_pdf([page]))
+
+
+def test_rejects_pages_from_different_statements(statement_pages):
+    statement_pages[1] = [
+        command.replace("Nr wyciągu: 10", "Nr wyciągu: 11")
+        for command in statement_pages[1]
+    ]
+
+    with pytest.raises(AliorPdfParseError, match="Page 2: statement number differs"):
+        parse_pdf(_pdf(statement_pages))
+
+
+def test_rejects_empty_operation_rows_even_when_balances_match():
+    first = _statement_page(1, 2, [], closing="1 000,00")
+    second = _statement_page(
+        2,
+        2,
+        [
+            ("2026.09.01", "", "PAYMENT", "-10,00", "990,00"),
+            ("2026.09.01", "", "REFUND", "+10,00", "1 000,00"),
+        ],
+    )
+    second = [
+        command
+        for command in second
+        if not command.startswith("BT")
+        or any(
+            text in command for text in ("Nr wyciągu", "Wyciąg", "Strona", "Alior Bank")
+        )
+    ]
+
+    with pytest.raises(
+        AliorPdfParseError, match="Page 2: operation row 1 has no extractable text"
+    ):
+        parse_pdf(_pdf([first, second]))
+
+
+@pytest.mark.parametrize(
+    ("credits", "debits", "error"),
+    [
+        ("+60,00", "-12,34", None),
+        ("+61,00", "12,34", "credits"),
+        ("+60,00", "13,34", "debits"),
+    ],
+)
+def test_validates_printed_totals_independently_of_running_balance(
+    statement_pages, credits, debits, error
+):
+    statement_pages[0].extend(
+        [
+            _text(328, 535, f"Suma uznań: {credits}"),
+            _text(328, 525, f"Suma obciążeń: {debits}"),
+        ]
+    )
+    content = _pdf(statement_pages)
+
+    if error is None:
+        assert len(parse_pdf(content).operations) == 3
+    else:
+        with pytest.raises(AliorPdfParseError, match=f"Page 1: computed {error}"):
+            parse_pdf(content)
