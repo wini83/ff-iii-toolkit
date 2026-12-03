@@ -6,6 +6,12 @@ The monorepo uses one product version for the backend and frontend. Component
 changelogs under `backend/` and `frontend/` remain available as historical
 records for releases before the migration.
 
+## v3.11.2 (2026-12-03)
+
+### Fix
+
+- **deps-dev**: bump cross-spawn (#185)
+
 ## v3.11.1 (2026-12-02)
 
 ### Fix
