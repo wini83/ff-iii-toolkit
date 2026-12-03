@@ -259,6 +259,23 @@ def test_rejects_pages_from_different_statements(statement_pages):
         parse_pdf(_pdf(statement_pages))
 
 
+@pytest.mark.parametrize("page", [1, 2])
+@pytest.mark.parametrize("number_line", ["", "Nr wyciągu:", "Nr wyciągu: 11 A"])
+def test_rejects_missing_or_invalid_statement_number(
+    statement_pages, page, number_line
+):
+    commands = statement_pages[page - 1]
+    commands.remove(_text(70, 810, "Nr wyciągu: 10"))
+    if number_line:
+        commands.append(_text(70, 810, number_line))
+
+    with pytest.raises(
+        AliorPdfParseError, match=f"Page {page}: missing or invalid statement number"
+    ) as exc:
+        parse_pdf(_pdf(statement_pages))
+    assert exc.value.page == page
+
+
 def test_rejects_empty_operation_rows_even_when_balances_match():
     first = _statement_page(1, 2, [], closing="1 000,00")
     second = _statement_page(

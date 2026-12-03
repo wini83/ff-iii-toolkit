@@ -65,7 +65,8 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
     """Read one Alior statement in PDF order and verify each booked balance.
 
     Booking dates must be within the statement period. Operation dates can
-    precede it. Optional fee-summary appendix pages carry separate numbering.
+    precede it. All statement pages must carry the same statement number.
+    Optional fee-summary appendix pages carry separate numbering.
     Descriptions include the original detail lines, including any names,
     merchant text, payment references and account evidence printed by Alior.
     """
@@ -89,7 +90,7 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
         header = _statement_header(pages[0], first_frame[0])
         date_from, date_to = _statement_period(header, 1)
         statement_pages = _numbering(header, 1)[1]
-        statement_number = _statement_number(header)
+        statement_number = _statement_number(header, 1)
         account = _required(
             rf"\bNumer rachunku: *({_ACCOUNT})(?= |$)", header, 1, "account number"
         )[1]
@@ -132,11 +133,11 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
                     raise AliorPdfParseError(
                         number, "statement header or page sequence differs"
                     )
-                page_statement_number = _statement_number(page_header)
-                if page_statement_number is not None:
-                    if statement_number not in (None, page_statement_number):
-                        raise AliorPdfParseError(number, "statement number differs")
-                    statement_number = page_statement_number
+                if (
+                    number > 1
+                    and _statement_number(page_header, number) != statement_number
+                ):
+                    raise AliorPdfParseError(number, "statement number differs")
                 for operation in _page_operations(page, page_text, number, frame):
                     if not date_from <= operation.booking_date <= date_to:
                         raise AliorPdfParseError(
@@ -198,9 +199,8 @@ def _statement_header(page: Page, table_top: float) -> str:
     return _page_text(page.within_bbox((x0, top, x1, table_top)))
 
 
-def _statement_number(header: str) -> str | None:
-    match = re.search(_STATEMENT_NUMBER, header, re.MULTILINE)
-    return match[1] if match else None
+def _statement_number(header: str, page: int) -> str:
+    return _required(_STATEMENT_NUMBER, header, page, "statement number")[1]
 
 
 def _printed_total(header: str, label: str) -> Decimal | None:
