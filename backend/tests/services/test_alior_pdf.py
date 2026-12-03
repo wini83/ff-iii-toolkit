@@ -297,8 +297,8 @@ def test_validates_printed_totals_independently_of_running_balance(
 ):
     statement_pages[0].extend(
         [
-            _text(328, 535, f"Suma uznań: {credits}"),
-            _text(328, 525, f"Suma obciążeń: {debits}"),
+            _text(328, 535, f"Uznania ogółem: {credits}"),
+            _text(328, 525, f"Obciążenia ogółem {debits}"),
         ]
     )
     content = _pdf(statement_pages)

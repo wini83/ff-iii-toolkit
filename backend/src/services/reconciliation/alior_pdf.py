@@ -107,8 +107,8 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
             ]
         )
 
-        expected_credits = _printed_total(header, "Suma uznań")
-        expected_debits = _printed_total(header, "Suma obciążeń")
+        expected_credits = _printed_total(header, "Uznania ogółem")
+        expected_debits = _printed_total(header, "Obciążenia ogółem")
         operations: list[AliorOperation] = []
         balance = opening
         appendix_pages = len(pages) - statement_pages
@@ -204,8 +204,8 @@ def _statement_number(header: str) -> str | None:
 
 
 def _printed_total(header: str, label: str) -> Decimal | None:
-    prefix = rf"\b{re.escape(label)}:"
-    if not re.search(prefix, header):
+    prefix = rf"\b{re.escape(label)}(?=[: ]|$) *:?"
+    if not re.search(prefix, header, re.MULTILINE):
         return None
     match = _required(rf"{prefix} *({_MONEY})(?= |$)", header, 1, label)
     return _money(match[1])
