@@ -23,16 +23,23 @@ _BLIK_DOMAIN = re.compile(rf"(?:^|## *)({_DOMAIN})(?=[ /]|$)")
 _BLIK_REFERENCE = re.compile(
     r"\bbpid: *([a-z0-9]+)(?![a-z0-9-])|\b(xx[0-9]+xx#[0-9]+(?: [0-9]+)*) *(?=##)"
 )
+_BLIK_REFUND_HEADER = re.compile(
+    r"^(?:blik - zwrot płatności|zwrot płatności blik)(?=[ ;]|$)"
+)
+_BLIK_REFUND_REFERENCE = re.compile(r"(?<!\w)([0-9]+) *; *płatność blik *;")
+_P2P_HEADER = re.compile(r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)")
+_P2P_COUNTERPARTY = re.compile(r"^(.+?) +blik +przelew na telefon blik(?=[ ;]|$)")
 
 
 @dataclass(frozen=True, slots=True)
 class AliorDescriptionEvidence:
     """Comparison fields derived from a description kept unchanged by the caller."""
 
-    kind: Literal["card", "blik_online", "other"]
+    kind: Literal["card", "blik_online", "blik_refund", "p2p", "other"]
     card_merchant: str | None = None
     payment_domain: str | None = None
     payment_reference: str | None = None
+    counterparty_name: str | None = None
 
 
 def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
@@ -52,6 +59,22 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
         )
 
     title = re.sub(r"^blik *[-–—] *", "blik - ", title)
+    if refund := _BLIK_REFUND_HEADER.match(title):
+        reference = _BLIK_REFUND_REFERENCE.search(title[refund.end() :])
+        return AliorDescriptionEvidence(
+            "blik_refund", payment_reference=reference[1] if reference else None
+        )
+
+    if p2p := _P2P_HEADER.match(title):
+        details = title[p2p.end() :].lstrip(" ;")
+        account = _BLIK_ACCOUNT_PREFIX.match(details)
+        counterparty = (
+            _P2P_COUNTERPARTY.match(details[account.end() :]) if account else None
+        )
+        return AliorDescriptionEvidence(
+            "p2p", counterparty_name=counterparty[1] if counterparty else None
+        )
+
     for header in _BLIK_HEADERS:
         if title == header or title.startswith((f"{header} ", f"{header};")):
             details = _BLIK_ACCOUNT_PREFIX.sub("", title[len(header) :].lstrip(" ;"))

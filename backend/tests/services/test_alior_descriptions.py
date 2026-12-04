@@ -66,3 +66,33 @@ def test_unrecognized_description_does_not_provide_evidence():
     assert normalize_alior_description("Faktura za BLIK - płatność w internecie") == (
         AliorDescriptionEvidence("other")
     )
+
+
+def test_p2p_extracts_counterparty_from_structured_details():
+    evidence = normalize_alior_description(
+        "PRZELEW P2P\n11 2222 3333 4444 5555 6666 7777 Jan Testowy BLIK\n"
+        "Przelew na telefon BLIK"
+    )
+    assert evidence == AliorDescriptionEvidence("p2p", counterparty_name="jan testowy")
+
+
+@pytest.mark.parametrize("title", ["Przelew P2P", "Przelew na telefon BLIK"])
+def test_generic_p2p_title_provides_no_counterparty(title):
+    assert normalize_alior_description(title) == AliorDescriptionEvidence("p2p")
+
+
+def test_blik_refund_extracts_payment_reference_without_treating_it_as_a_purchase():
+    evidence = normalize_alior_description(
+        'BLIK - ZWROT PŁATNOŚCI\n11 2222 3333 4444 5555 6666 7777 "Example Shop" '
+        "Warszawa Adres Testowy 142A BLIK\n"
+        "12345678901;Płatność BLIK;Zwrot z dnia 2026-10-\n"
+        "04,PL,Warszawa,Adres Testowy 142A WEB_RETURN"
+    )
+    assert evidence == AliorDescriptionEvidence(
+        "blik_refund", payment_reference="12345678901"
+    )
+
+
+def test_generic_blik_refund_does_not_infer_a_reference_from_the_address():
+    evidence = normalize_alior_description("BLIK – zwrot płatności Warszawa Adres 142")
+    assert evidence == AliorDescriptionEvidence("blik_refund")
