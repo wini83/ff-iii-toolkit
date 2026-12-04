@@ -96,3 +96,28 @@ def test_blik_refund_extracts_payment_reference_without_treating_it_as_a_purchas
 def test_generic_blik_refund_does_not_infer_a_reference_from_the_address():
     evidence = normalize_alior_description("BLIK – zwrot płatności Warszawa Adres 142")
     assert evidence == AliorDescriptionEvidence("blik_refund")
+
+
+def test_domestic_transfer_extracts_name_until_the_banking_channel():
+    evidence = normalize_alior_description(
+        "PRZELEW KRAJOWY\n11 2222 3333 4444 5555 6666 7777 Miasto Testowe Przedszkole\n"
+        "nr 99 Chatka Testowa Nowa Bankowość Mobilna Jan Testowy ul. Przykładowa 1"
+    )
+    assert evidence == AliorDescriptionEvidence(
+        "domestic_transfer",
+        counterparty_name="miasto testowe przedszkole nr 99 chatka testowa",
+    )
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Przelew krajowy",
+        "Przelew krajowy 11 2222 3333 4444 5555 6666 7777 Nieokreślona granica opisu",
+        "Przelew krajowy Opis bez rachunku Nowa Bankowość Mobilna",
+    ],
+)
+def test_domestic_transfer_requires_both_boundaries_to_extract_a_name(description):
+    assert normalize_alior_description(description) == AliorDescriptionEvidence(
+        "domestic_transfer"
+    )
