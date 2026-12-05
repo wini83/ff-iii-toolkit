@@ -32,18 +32,17 @@
     generic_blik: 'Same BLIK type, booking date and amount',
     counterparty_account: 'Same counterparty account number',
     counterparty_name: 'Same counterparty name',
+    unknown_counterparty: 'Firefly has a placeholder account for this counterparty',
     exact_description: 'Same description',
     insufficient_evidence:
       'Same booking date and amount. Check the descriptions and account details.',
     multiple_candidates: 'Several possible pairings',
-    date_difference: 'Payment evidence matches across adjacent dates',
+    date_difference: 'Payment evidence matches across different dates',
     no_candidate: 'No compatible operation found',
     zero_amount: 'Excluded from comparison'
   };
   const needsAttention = (row: api.OperationResult) =>
-    row.status !== 'confirmed' &&
-    row.status !== 'zero' &&
-    (row.status !== 'balanced_group' || row.reason === 'generic_blik');
+    row.status !== 'confirmed' && row.status !== 'zero' && row.status !== 'balanced_group';
 
   let fileInput: HTMLInputElement;
   let files = $state<FileList>();
@@ -423,6 +422,11 @@
                           <p class="text-base-content/65 text-xs">
                             {operation.booking_date} · PDF page {operation.page}
                           </p>
+                          {#if operation.operation_date && operation.operation_date !== operation.booking_date}
+                            <p class="text-base-content/65 text-xs">
+                              Operation date {operation.operation_date}
+                            </p>
+                          {/if}
                         </li>
                       {:else}<li>—</li>{/each}
                     </ul>
@@ -447,9 +451,6 @@
                         {row.bank.length} Alior · {row.firefly.length} Firefly
                       </p>
                     {/if}
-                    {#if row.status === 'balanced_group' && row.reason === 'generic_blik'}
-                      <p class="mt-1 text-xs">Review the BLIK entries together.</p>
-                    {/if}
                     {#if row.status === 'count_mismatch'}
                       <p class="mt-1 text-xs font-medium">
                         {#if row.firefly.length > row.bank.length}
@@ -461,7 +462,7 @@
                     {/if}
                     {#each row.date_differences ?? [] as difference}
                       <p class="mt-1 text-xs">
-                        Booking dates {difference.bank} → {difference.firefly}
+                        Alior booking {difference.bank} → Firefly {difference.firefly}
                         ({difference.days > 0 ? '+' : ''}{difference.days} d)
                       </p>
                     {/each}

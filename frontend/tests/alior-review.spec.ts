@@ -174,6 +174,14 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                 {
                   ...matchingCurrency,
                   bank: [repeated],
+                  firefly: [{ ...importedRepeat, id: 26 }],
+                  amount: repeated.amount,
+                  status: 'balanced_group',
+                  reason: 'generic_blik'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [repeated],
                   firefly: [
                     { ...importedRepeat, id: 22 },
                     { ...importedRepeat, id: 23 }
@@ -221,15 +229,10 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(page.getByRole('row', { name: /Extra operation.*Extra in Firefly/ })).toBeVisible();
   const status = page.getByRole('combobox', { name: 'Status', exact: true });
   await expect(status).toHaveValue('attention');
-  await expect(
-    page.getByRole('row', { name: /Confirmed pair|Group counts agree.*Same card merchant/ })
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole('row', { name: /Group counts agree.*Review the BLIK entries together/ })
-  ).toHaveCount(1);
+  await expect(page.getByRole('row', { name: /Confirmed pair|Group counts agree/ })).toHaveCount(0);
   await expect(
     page.getByRole('row', {
-      name: /Example transfer in Firefly.*Review candidate.*Booking dates.*\+1 d/
+      name: /Example transfer in Firefly.*Review candidate.*Alior booking.*Firefly.*\+1 d/
     })
   ).toBeVisible();
   await expect(
@@ -247,6 +250,9 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(
     page.getByRole('row', { name: /Group counts agree.*Same card merchant.*2 Alior.*2 Firefly/ })
   ).toHaveCount(1);
+  await expect(page.getByRole('row', { name: /Group counts agree.*Same BLIK type/ })).toHaveCount(
+    2
+  );
 
   await page.reload();
   await expect(page.getByRole('row', { name: /Missing operation/ })).toBeVisible();

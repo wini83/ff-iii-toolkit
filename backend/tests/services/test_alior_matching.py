@@ -111,13 +111,13 @@ def test_another_candidate_without_merchant_evidence_prevents_confirmation():
 @pytest.mark.parametrize(
     ("bank_title", "firefly_title", "status", "reason"),
     [
-        (BLIK, BLIK, "review", "generic_blik"),
-        (BLIK, "BLIK", "review", "generic_blik"),
+        (BLIK, BLIK, "balanced_group", "generic_blik"),
+        (BLIK, "BLIK", "balanced_group", "generic_blik"),
         (f"{BLIK} BPID:AB12", f"{BLIK}; BPID:AB12", "confirmed", "blik_reference"),
         (
             f"{BLIK} BPID:AB12",
             f"{BLIK}; XX12XX#123 12##shop.example",
-            "review",
+            "balanced_group",
             "generic_blik",
         ),
     ],
@@ -140,12 +140,18 @@ def test_different_comparable_blik_references_are_not_paired():
     assert [row.status for row in rows] == ["missing", "extra"]
 
 
-def test_repeated_generic_blik_compares_counts_without_confirming_pairs():
+@pytest.mark.parametrize(
+    ("bank_count", "status"), [(2, "balanced_group"), (1, "count_mismatch")]
+)
+def test_repeated_generic_blik_compares_counts_without_confirming_pairs(
+    bank_count, status
+):
     bank = operation(BLIK)
     imported = transaction(description=BLIK, amount=Decimal("18"))
-    (row,) = compare([bank, bank], [imported, replace(imported, id=2)])
-    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
-    assert len(row.bank) == len(row.firefly) == 2
+    (row,) = compare([bank] * bank_count, [imported, replace(imported, id=2)])
+    assert (row.status, row.reason) == (status, "generic_blik")
+    assert len(row.bank) == bank_count
+    assert len(row.firefly) == 2
 
 
 def test_blik_refund_is_distinct_from_purchase_even_with_the_same_sign_and_amount():
@@ -221,6 +227,26 @@ def test_generic_domestic_transfer_title_alone_cannot_confirm_a_pair():
     assert (row.status, row.reason) == ("review", "insufficient_evidence")
 
 
+@pytest.mark.parametrize("placeholder_number", [ACCOUNT_NUMBER, OTHER_NUMBER])
+@pytest.mark.parametrize(
+    ("bank_title", "firefly_title"),
+    [("PRZELEW KRAJOWY", "Faktura 123"), ("PRZELEW WŁASNY", "Przelew własny")],
+)
+def test_placeholder_counterparty_number_is_not_evidence(
+    placeholder_number, bank_title, firefly_title
+):
+    bank = operation(bank_title, counterparty=ACCOUNT_NUMBER)
+    placeholder = replace(
+        SHOP, name="(unknown destination account)", iban=f"PL {placeholder_number}"
+    )
+    tx = transaction(
+        description=firefly_title, amount=Decimal("18"), destination_account=placeholder
+    )
+    (row,) = compare([bank], [tx])
+    assert (row.status, row.reason) == ("review", "unknown_counterparty")
+    assert row.firefly[0].id == tx.id
+
+
 def test_booking_date_takes_precedence_and_adjacent_evidence_stays_separate():
     bank = card_bank("ESUS")
     previous = card_imported("ESUS", id=10, date=DAY - timedelta(days=1))
@@ -239,6 +265,14 @@ def test_booking_date_takes_precedence_and_adjacent_evidence_stays_separate():
     assert row.firefly[0].id == 11
     assert row.date_differences == []
 
-    actual_day = card_imported("ESUS", date=bank.operation_date)
-    (row,) = compare([bank], [actual_day])
-    assert row.status == "missing"
+
+def test_operation_date_is_considered_before_weak_same_day_candidates():
+    bank = card_bank("ESUS")
+    actual_day = card_imported("ESUS", id=10, date=bank.operation_date)
+    weak = transaction(id=11, description="Manual entry", amount=Decimal("18"))
+    row, extra = compare([bank], [actual_day, weak])
+    assert (row.status, row.reason) == ("review", "date_difference")
+    assert row.firefly[0].id == 10
+    assert row.date_differences[0].days == -2
+    assert extra.status == "extra"
+    assert extra.firefly[0].id == 11

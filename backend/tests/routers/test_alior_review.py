@@ -55,8 +55,8 @@ def statement_pdf():
                 [
                     (
                         "2026.09.03",
-                        "2026.09.01",
-                        f"{CARD_TITLE}\n{MERCHANT} Poznan POL\nData transakcji: 2026-09-01",
+                        "2026.08.29",
+                        f"{CARD_TITLE}\n{MERCHANT} Poznan POL\nData transakcji: 2026-08-29",
                         "-9,00",
                         "966,00",
                     ),
@@ -132,7 +132,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                     ),
                     transaction(
                         id=13,
-                        date=date(2026, 9, 3),
+                        date=date(2026, 8, 29),
                         amount=Decimal("9"),
                         description=f"Transakcja kartą debetową, {MERCHANT}",
                     ),
@@ -187,6 +187,12 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             ).status_code == 422
             reviewed = await api.get(comparison_url, params={"account_id": 1})
             assert reviewed.status_code == 200, reviewed.text
+            fetch.assert_awaited_once_with(
+                firefly,
+                tx_type="all",
+                start_date=date(2026, 8, 29),
+                end_date=date(2026, 10, 1),
+            )
             output = reviewed.json()
             assert output["account"]["id"] == 1
             assert {
@@ -199,9 +205,12 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             by_status = {row["status"]: row for row in rows}
             assert by_status["missing"]["bank"][0]["description"] == "Missing"
             assert by_status["extra"]["firefly"][0]["id"] == 12
-            card = by_status["confirmed"]
-            assert card["reason"] == "card_merchant"
+            card = by_status["review"]
+            assert card["reason"] == "date_difference"
             assert card["firefly"][0]["id"] == 13
+            assert card["date_differences"] == [
+                {"bank": "2026-09-03", "firefly": "2026-08-29", "days": -5}
+            ]
             assert (
                 card["bank"][0]["description"] == data["operations"][3]["description"]
             )

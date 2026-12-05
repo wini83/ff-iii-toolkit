@@ -37,7 +37,7 @@ _BLIK_REFUND_HEADER = re.compile(
 _BLIK_REFUND_REFERENCE = re.compile(r"(?<!\w)([0-9]+) *; *płatność blik *;")
 _P2P_HEADER = re.compile(r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)")
 _P2P_COUNTERPARTY = re.compile(r"^(.+?) +blik +przelew na telefon blik(?=[ ;]|$)")
-_DOMESTIC_TRANSFER_HEADER = re.compile(r"^przelew krajowy(?=[ ;]|$)")
+_DOMESTIC_TRANSFER_HEADER = re.compile(r"^przelew (?:krajowy|własny)(?=[ ;]|$)")
 _DOMESTIC_TRANSFER_COUNTERPARTY = re.compile(
     r"^(.+?) +nowa bankowość mobilna(?=[ ;]|$)"
 )

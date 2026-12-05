@@ -140,20 +140,25 @@ async def compare_alior_statement(
             "Choose a Firefly account with the statement account number."
         )
 
+    opening_day = statement.date_from - datetime.timedelta(days=1)
+    window_end = datetime.date.fromordinal(
+        min(statement.date_to.toordinal() + 1, datetime.date.max.toordinal())
+    )
+    operation_dates = [
+        op.operation_date for op in statement.operations if op.operation_date
+    ]
     live, stats = await fetch_transactions_with_stats(
         client,
         tx_type="all",
-        start_date=statement.date_from - datetime.timedelta(days=1),
-        end_date=datetime.date.fromordinal(
-            min(statement.date_to.toordinal() + 1, datetime.date.max.toordinal())
-        ),
+        start_date=min(opening_day, min(operation_dates, default=opening_day)),
+        end_date=max(window_end, max(operation_dates, default=window_end)),
     )
     opening, closing = await asyncio.gather(
         compare_balance(
             client,
             account_id,
             "opening",
-            statement.date_from - datetime.timedelta(days=1),
+            opening_day,
             statement.opening_balance,
             statement.currency,
         ),

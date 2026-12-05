@@ -16,6 +16,7 @@ from services.reconciliation.alior_descriptions import (
 )
 from services.reconciliation.alior_pdf import AliorOperation, AliorStatement
 from services.reconciliation.matching import (
+    UNKNOWN_ACCOUNTS,
     account_movement,
     account_number,
     normalize_title,
@@ -27,6 +28,7 @@ Evidence = Literal[
     "generic_blik",
     "counterparty_account",
     "counterparty_name",
+    "unknown_counterparty",
     "exact_description",
     "insufficient_evidence",
 ]
@@ -101,6 +103,12 @@ def _transfer_evidence(
 ) -> Evidence | None:
     counterparty = tx.destination_account if operation.amount < 0 else tx.source_account
     account = accounts_by_id.get(counterparty.id) if counterparty else None
+    if any(
+        normalize_title(candidate.name) in UNKNOWN_ACCOUNTS
+        for candidate in (counterparty, account)
+        if candidate is not None
+    ):
+        return "unknown_counterparty"
     numbers = {
         number
         for value in (
@@ -200,6 +208,8 @@ def _classify(
     evidence = {reason for bank_id in bank_ids for reason in edges[bank_id].values()}
     if len(bank_ids) == len(firefly_ids) == 1:
         reason = next(iter(evidence))
+        if reason == "generic_blik":
+            return "balanced_group", reason
         return ("confirmed" if reason in _STRONG else "review"), reason
     if len(evidence) == 1 and all(len(edges[i]) == len(firefly_ids) for i in bank_ids):
         reason = next(iter(evidence))
@@ -248,20 +258,28 @@ def compare_alior_operations(
     used_bank: set[int] = set()
     used_firefly: set[int] = set()
 
-    # First compare booking days. Adjacent days are only searched for otherwise
-    # unmatched operations with positive evidence, and never confirm a pair.
-    for offsets in ((0,), (-1, 1)):
-        shifted = offsets != (0,)
+    # Prefer strong evidence on the booking day, then on alternate dates.
+    # Weak same-day candidates must not hide a better candidate on another day.
+    for phase in ("booking", "alternate", "remaining"):
+        shifted = phase == "alternate"
         edges: dict[int, dict[int, Evidence]] = {}
         for index, operation in enumerate(operations):
             if index in used_bank or not operation.amount:
                 continue
             candidates = {}
-            for offset in offsets:
-                ordinal = operation.booking_date.toordinal() + offset
-                if not 1 <= ordinal <= date.max.toordinal():
-                    continue
-                key = (date.fromordinal(ordinal), statement.currency, operation.amount)
+            booking_day = operation.booking_date
+            days = {booking_day}
+            if shifted:
+                ordinal = booking_day.toordinal()
+                days = {
+                    date.fromordinal(day)
+                    for day in (ordinal - 1, ordinal + 1)
+                    if 1 <= day <= date.max.toordinal()
+                }
+                if operation.operation_date and operation.operation_date != booking_day:
+                    days.add(operation.operation_date)
+            for day in days:
+                key = (day, statement.currency, operation.amount)
                 for tx in indexed.get(key, ()):
                     if tx.id in used_firefly:
                         continue
@@ -278,6 +296,12 @@ def compare_alior_operations(
                 edges[index] = candidates
 
         for bank_ids, firefly_ids in _components(edges):
+            if phase == "booking" and not any(
+                evidence in _STRONG
+                for index in bank_ids
+                for evidence in edges[index].values()
+            ):
+                continue
             bank = [operations[index] for index in bank_ids]
             date_pairs = (
                 sorted(

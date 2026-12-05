@@ -1252,6 +1252,7 @@ export interface components {
             | 'generic_blik'
             | 'counterparty_account'
             | 'counterparty_name'
+            | 'unknown_counterparty'
             | 'exact_description'
             | 'insufficient_evidence'
           )
