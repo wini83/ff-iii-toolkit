@@ -20,6 +20,7 @@ from services.domain.job_base import JobStatus
 from services.jobs.apply import ApplyJobManager
 from services.matching_cache.backend import MatchBackend
 from services.reconciliation.matching import (
+    UNKNOWN_ACCOUNTS,
     account_movement,
     account_number,
     fingerprint,
@@ -28,11 +29,6 @@ from services.reconciliation.matching import (
 from services.reconciliation.parser import StatementLine, parse_statement
 from services.snapshot.store import SnapshotStore
 
-UNKNOWN_ACCOUNTS = {
-    "(unknown destination account)",
-    "(unknown source account)",
-    "unknown counterparty",
-}
 NON_COUNTERPARTY_TYPES = {"asset", "liability", "liabilities"}
 CARD_PREFIXES = {
     "transakcja kartą debetową",

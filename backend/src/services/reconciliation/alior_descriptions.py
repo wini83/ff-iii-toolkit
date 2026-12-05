@@ -17,6 +17,14 @@ _BLIK_HEADERS = (
     "płatność blik w internecie",
     "transakcja blik w internecie",
 )
+_GENERIC_BLIK_TITLES = {
+    "blik",
+    "płatność blik",
+    "transakcja blik",
+    "płatność blik online",
+    "płatność blik w sklepie",
+    "płatność blik w terminalu",
+}
 _ACCOUNT_PREFIX = re.compile(r"^(?:pl *)?(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6}) +")
 _DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}"
 _BLIK_DOMAIN = re.compile(rf"(?:^|## *)({_DOMAIN})(?=[ /]|$)")
@@ -29,7 +37,7 @@ _BLIK_REFUND_HEADER = re.compile(
 _BLIK_REFUND_REFERENCE = re.compile(r"(?<!\w)([0-9]+) *; *płatność blik *;")
 _P2P_HEADER = re.compile(r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)")
 _P2P_COUNTERPARTY = re.compile(r"^(.+?) +blik +przelew na telefon blik(?=[ ;]|$)")
-_DOMESTIC_TRANSFER_HEADER = re.compile(r"^przelew krajowy(?=[ ;]|$)")
+_DOMESTIC_TRANSFER_HEADER = re.compile(r"^przelew (?:krajowy|własny)(?=[ ;]|$)")
 _DOMESTIC_TRANSFER_COUNTERPARTY = re.compile(
     r"^(.+?) +nowa bankowość mobilna(?=[ ;]|$)"
 )
@@ -40,12 +48,19 @@ class AliorDescriptionEvidence:
     """Comparison fields derived from a description kept unchanged by the caller."""
 
     kind: Literal[
-        "card", "blik_online", "blik_refund", "p2p", "domestic_transfer", "other"
+        "card",
+        "blik_online",
+        "blik_generic",
+        "blik_refund",
+        "p2p",
+        "domestic_transfer",
+        "other",
     ]
     card_merchant: str | None = None
     payment_domain: str | None = None
     payment_reference: str | None = None
     counterparty_name: str | None = None
+    payment_reference_kind: Literal["bpid", "order", "refund"] | None = None
 
 
 def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
@@ -68,7 +83,9 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
     if refund := _BLIK_REFUND_HEADER.match(title):
         reference = _BLIK_REFUND_REFERENCE.search(title[refund.end() :])
         return AliorDescriptionEvidence(
-            "blik_refund", payment_reference=reference[1] if reference else None
+            "blik_refund",
+            payment_reference=reference[1] if reference else None,
+            payment_reference_kind="refund" if reference else None,
         )
 
     if p2p := _P2P_HEADER.match(title):
@@ -93,7 +110,12 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
                 "blik_online",
                 payment_domain=domains.pop() if len(domains) == 1 else None,
                 payment_reference=(reference[1] or reference[2]) if reference else None,
+                payment_reference_kind=("bpid" if reference[1] else "order")
+                if reference
+                else None,
             )
+    if title in _GENERIC_BLIK_TITLES:
+        return AliorDescriptionEvidence("blik_generic")
     return AliorDescriptionEvidence("other")
 
 
