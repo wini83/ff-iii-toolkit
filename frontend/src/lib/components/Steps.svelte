@@ -9,6 +9,10 @@
 
   export let steps: StepItem[] = [];
   export let activeIndex: number = 0;
+
+  function stepUrl(path: Path) {
+    return resolve(...([path] as Parameters<typeof resolve>));
+  }
 </script>
 
 <div class="card bg-base-100 mt-2 w-full p-4">
@@ -22,7 +26,7 @@
           <span>{step.label}</span>
         {:else}
           <a
-            href={resolve(step.href)}
+            href={stepUrl(step.href)}
             data-sveltekit-reload={step.href.startsWith('blik/') || step.href.startsWith('/blik/')}
           >
             {step.label}

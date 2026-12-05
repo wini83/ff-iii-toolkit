@@ -1,0 +1,171 @@
+"""Authenticated, read-only Alior statement review."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
+from ff_iii_luciferin.api import FireflyAPIError, FireflyClient
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+from api.deps_services import get_firefly_client
+from services.guards import require_active_user
+from services.infrastructure.redis_previews import PreviewLimitReached, PreviewNotFound
+from services.reconciliation.alior_pdf import (
+    AliorOperation,
+    AliorPdfParseError,
+    AliorStatement,
+    parse_pdf,
+)
+from services.reconciliation.alior_preview import AliorPreview, RedisAliorPreviewStore
+from services.reconciliation.alior_review import (
+    AliorReview,
+    InvalidReviewAccount,
+    compare_alior_statement,
+)
+from settings import settings
+
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_PDF_PAGES = 100
+
+
+def no_cache(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(
+    prefix="/api/reconciliation/alior",
+    tags=["alior-review"],
+    dependencies=[Depends(require_active_user), Depends(no_cache)],
+)
+
+User = Annotated[UUID, Depends(require_active_user)]
+
+
+def get_preview_store(request: Request) -> RedisAliorPreviewStore:
+    store = getattr(request.app.state, "alior_preview_store", None)
+    if store is None:
+        raise HTTPException(503, "Statement review requires Redis preview storage.")
+    return store
+
+
+Store = Annotated[RedisAliorPreviewStore, Depends(get_preview_store)]
+
+
+class StatementPreview(BaseModel):
+    id: UUID
+    expires_at: datetime
+    account: str
+    currency: str
+    date_from: date
+    date_to: date
+    opening_balance: Decimal
+    closing_balance: Decimal
+    operations: tuple[AliorOperation, ...]
+
+
+def preview_response(entry: AliorPreview) -> StatementPreview:
+    statement = entry.statement
+    return StatementPreview(
+        id=entry.id,
+        expires_at=entry.expires_at,
+        account=statement.account,
+        currency=statement.currency,
+        date_from=statement.date_from,
+        date_to=statement.date_to,
+        opening_balance=statement.opening_balance,
+        closing_balance=statement.closing_balance,
+        operations=statement.operations,
+    )
+
+
+async def parse_upload(file: UploadFile) -> AliorStatement:
+    try:
+        if not file.filename or not file.filename.lower().endswith(".pdf"):
+            raise HTTPException(400, "Choose an Alior statement PDF.")
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "PDF exceeds the 2 MiB upload limit.")
+        if not content.startswith(b"%PDF-"):
+            raise HTTPException(400, "The uploaded file is not a PDF.")
+        try:
+            statement = await run_in_threadpool(
+                parse_pdf, content, max_pages=MAX_PDF_PAGES
+            )
+        except AliorPdfParseError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if statement.date_from == date.min:
+            raise HTTPException(
+                422, "The statement must start after the earliest supported date."
+            )
+        return statement
+    finally:
+        await file.close()
+
+
+async def owned_preview(
+    store: RedisAliorPreviewStore, preview_id: UUID, user: UUID
+) -> AliorPreview:
+    try:
+        return await store.get(preview_id, user)
+    except PreviewNotFound:
+        raise HTTPException(
+            404, "Preview expired or unavailable. Upload the PDF again."
+        ) from None
+
+
+def review_client() -> FireflyClient:
+    if not settings.FIREFLY_URL or not settings.FIREFLY_TOKEN:
+        raise HTTPException(503, "Firefly is not configured.")
+    return get_firefly_client()
+
+
+@router.post("/previews", status_code=201)
+async def upload_statement(
+    user: User, store: Store, file: UploadFile = File(...)
+) -> StatementPreview:
+    statement = await parse_upload(file)
+    try:
+        entry = await store.create(user, statement)
+    except PreviewLimitReached:
+        raise HTTPException(
+            429, "Too many active statement previews. Retry after a preview expires."
+        ) from None
+    return preview_response(entry)
+
+
+@router.get("/previews/{preview_id}")
+async def get_statement(preview_id: UUID, user: User, store: Store) -> StatementPreview:
+    return preview_response(await owned_preview(store, preview_id, user))
+
+
+@router.get("/previews/{preview_id}/comparison")
+async def get_comparison(
+    preview_id: UUID,
+    user: User,
+    store: Store,
+    account_id: Annotated[int | None, Query(gt=0)] = None,
+) -> AliorReview:
+    entry = await owned_preview(store, preview_id, user)
+    client = review_client()
+    try:
+        return await compare_alior_statement(
+            client, entry.statement, account_id=account_id
+        )
+    except InvalidReviewAccount as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except FireflyAPIError:
+        raise HTTPException(
+            502, "Could not read Firefly accounts or transactions."
+        ) from None

@@ -1,0 +1,244 @@
+"""Regression cases for PDF evidence and assignment-free groups."""
+
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+from ff_iii_luciferin.domain.models import AccountType, Currency, SimplifiedAccount
+
+from services.reconciliation.alior_matching import compare_alior_operations
+from services.reconciliation.alior_pdf import AliorOperation, AliorStatement
+from tests.services.test_reconciliation import ASSET, DAY, SHOP, transaction
+
+ACCOUNT_NUMBER = "11222233334444555566667777"
+OTHER_NUMBER = "99111122223333444455556666"
+CARD = "TRANSAKCJA KARTĄ DEBETOWĄ"
+BLIK = "BLIK - płatność w internecie"
+
+
+def operation(description, amount="-18.00", *, counterparty=None):
+    return AliorOperation(
+        DAY,
+        DAY - timedelta(days=2),
+        Decimal(amount),
+        description,
+        counterparty,
+        Decimal("100"),
+        3,
+    )
+
+
+def compare(operations, transactions, accounts=None, *, end=DAY + timedelta(days=3)):
+    return compare_alior_operations(
+        AliorStatement(
+            "0" * 26, "PLN", DAY, end, Decimal("100"), Decimal("100"), tuple(operations)
+        ),
+        transactions,
+        ASSET.id,
+        accounts or {},
+        skipped_multipart=0,
+        skipped_invalid=0,
+    ).rows
+
+
+def card_bank(merchant):
+    return operation(f"{CARD} {merchant} POZNAN POL 1111 XXXX XXXX 9999 Kod MCC: 5814")
+
+
+def card_imported(merchant, **kwargs):
+    amount = kwargs.pop("amount", Decimal("18"))
+    return transaction(
+        description=f"Transakcja kartą debetową, {merchant}", amount=amount, **kwargs
+    )
+
+
+def test_card_merchant_requires_correct_branch_amount_currency_and_account():
+    bank = card_bank("ZABKA Z7568 K.2")
+    other_asset = replace(ASSET, id=22)
+    result = compare(
+        [bank],
+        [
+            card_imported("ZABKA Z7568 K.2", id=10),
+            card_imported("ZABKA Z7568 K.20", id=11),
+            card_imported("ZABKA Z7568 K.2", id=12, amount=Decimal("9")),
+            card_imported("ZABKA Z7568 K.2", id=13, currency=Currency("EUR", "€", 2)),
+            card_imported("ZABKA Z7568 K.2", id=14, source_account=other_asset),
+            card_imported(
+                "ZABKA Z7568 K.2", id=15, source_account=SHOP, destination_account=ASSET
+            ),
+        ],
+    )
+    pair = result[0]
+    assert (pair.status, pair.reason) == ("confirmed", "card_merchant")
+    assert pair.bank == [bank]
+    assert pair.firefly[0].description == "Transakcja kartą debetową, ZABKA Z7568 K.2"
+    assert [row.firefly[0].id for row in result[1:]] == [11, 12, 13, 15]
+    assert all(row.status == "extra" for row in result[1:])
+
+
+def test_esus_with_a_different_amount_cannot_be_a_candidate():
+    result = compare([card_bank("ESUS")], [card_imported("ESUS", amount=Decimal("9"))])
+    assert [row.status for row in result] == ["missing", "extra"]
+
+
+@pytest.mark.parametrize(
+    ("bank_count", "expected"), [(2, "balanced_group"), (1, "count_mismatch")]
+)
+def test_repeated_payments_stay_in_one_group_without_individual_pairings(
+    bank_count, expected
+):
+    first, second = card_imported("ESUS", id=10), card_imported("ESUS", id=11)
+    (row,) = compare([card_bank("ESUS")] * bank_count, [second, first])
+    assert row.status == expected
+    assert row.reason == "card_merchant"
+    assert len(row.bank) == bank_count
+    assert [entry.id for entry in row.firefly] == [10, 11]
+
+
+def test_another_candidate_without_merchant_evidence_prevents_confirmation():
+    (row,) = compare(
+        [card_bank("ESUS")],
+        [
+            card_imported("ESUS", id=10),
+            transaction(id=11, amount=Decimal("18"), description="Manual entry"),
+        ],
+    )
+    assert (row.status, row.reason) == ("review", "multiple_candidates")
+    assert [entry.id for entry in row.firefly] == [10, 11]
+
+
+@pytest.mark.parametrize(
+    ("bank_title", "firefly_title", "status", "reason"),
+    [
+        (BLIK, BLIK, "review", "generic_blik"),
+        (BLIK, "BLIK", "review", "generic_blik"),
+        (f"{BLIK} BPID:AB12", f"{BLIK}; BPID:AB12", "confirmed", "blik_reference"),
+        (
+            f"{BLIK} BPID:AB12",
+            f"{BLIK}; XX12XX#123 12##shop.example",
+            "review",
+            "generic_blik",
+        ),
+    ],
+)
+def test_blik_purchase_requires_same_reference_type_and_value(
+    bank_title, firefly_title, status, reason
+):
+    (row,) = compare(
+        [operation(bank_title)],
+        [transaction(description=firefly_title, amount=Decimal("18"))],
+    )
+    assert (row.status, row.reason) == (status, reason)
+
+
+def test_different_comparable_blik_references_are_not_paired():
+    rows = compare(
+        [operation(f"{BLIK} BPID:AB12")],
+        [transaction(description=f"{BLIK} BPID:AB13", amount=Decimal("18"))],
+    )
+    assert [row.status for row in rows] == ["missing", "extra"]
+
+
+def test_repeated_generic_blik_compares_counts_without_confirming_pairs():
+    bank = operation(BLIK)
+    imported = transaction(description=BLIK, amount=Decimal("18"))
+    (row,) = compare([bank, bank], [imported, replace(imported, id=2)])
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    assert len(row.bank) == len(row.firefly) == 2
+
+
+def test_blik_refund_is_distinct_from_purchase_even_with_the_same_sign_and_amount():
+    refund = "BLIK - zwrot płatności 12345;Płatność BLIK; Zwrot"
+    payment = transaction(id=10, amount=Decimal("18"), description=BLIK)
+    same_refund = replace(payment, id=11, description=refund)
+    result = compare([operation(refund)], [payment, same_refund])
+    assert [(row.status, row.firefly[0].id) for row in result] == [
+        ("confirmed", 11),
+        ("extra", 10),
+    ]
+    assert result[0].reason == "blik_reference"
+
+
+@pytest.mark.parametrize(
+    ("header", "tail", "direction"),
+    [
+        ("PRZELEW P2P", "BLIK Przelew na telefon BLIK", "-"),
+        ("PRZELEW KRAJOWY", "Nowa Bankowość Mobilna", ""),
+    ],
+)
+def test_transfer_uses_counterparty_on_correct_side_and_name_is_secondary(
+    header, tail, direction
+):
+    bank = operation(
+        f"{header} {ACCOUNT_NUMBER} Jan Testowy {tail}",
+        direction + "18.00",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    linked = replace(SHOP, name="Jan Testowy", iban=f"PL {ACCOUNT_NUMBER}")
+    own = replace(ASSET, iban=f"PL {OTHER_NUMBER}")
+    switching = (
+        {"source_account": own, "destination_account": linked}
+        if direction
+        else {"source_account": linked, "destination_account": own}
+    )
+    tx = transaction(description=header, amount=Decimal("18"), **switching)
+    (row,) = compare([bank], [tx])
+    assert (row.status, row.reason) == ("confirmed", "counterparty_account")
+
+    no_number = replace(SHOP, name="Jan Testowy", iban=None)
+    other_side = replace(ASSET, iban=f"PL {ACCOUNT_NUMBER}")
+    tx = replace(
+        tx,
+        source_account=other_side if direction else no_number,
+        destination_account=no_number if direction else other_side,
+    )
+    (row,) = compare([bank], [tx])
+    assert (row.status, row.reason) == ("review", "counterparty_name")
+
+    metadata = {
+        SHOP.id: SimplifiedAccount(
+            SHOP.id,
+            "Jan Testowy",
+            AccountType.EXPENSE.value,
+            account_number=ACCOUNT_NUMBER,
+        )
+    }
+    (row,) = compare([bank], [tx], metadata)
+    assert (row.status, row.reason) == ("confirmed", "counterparty_account")
+    metadata[SHOP.id] = replace(metadata[SHOP.id], account_number=OTHER_NUMBER)
+    assert [row.status for row in compare([bank], [tx], metadata)] == [
+        "missing",
+        "extra",
+    ]
+
+
+def test_generic_domestic_transfer_title_alone_cannot_confirm_a_pair():
+    (row,) = compare(
+        [operation("Przelew krajowy")],
+        [transaction(description="Przelew krajowy", amount=Decimal("18"))],
+    )
+    assert (row.status, row.reason) == ("review", "insufficient_evidence")
+
+
+def test_booking_date_takes_precedence_and_adjacent_evidence_stays_separate():
+    bank = card_bank("ESUS")
+    previous = card_imported("ESUS", id=10, date=DAY - timedelta(days=1))
+    (row,) = compare([bank], [previous])
+    assert (row.status, row.reason) == ("review", "date_difference")
+    (difference,) = row.date_differences
+    assert (difference.bank, difference.firefly, difference.days) == (
+        DAY,
+        previous.date,
+        -1,
+    )
+
+    same_day = card_imported("ESUS", id=11, date=DAY)
+    (row,) = compare([bank], [previous, same_day])
+    assert row.status == "confirmed"
+    assert row.firefly[0].id == 11
+    assert row.date_differences == []
+
+    actual_day = card_imported("ESUS", date=bank.operation_date)
+    (row,) = compare([bank], [actual_day])
+    assert row.status == "missing"

@@ -16,7 +16,7 @@ def _pdf(streams: list[list[str]]) -> bytes:
         b"",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
         b"/Encoding << /BaseEncoding /WinAnsiEncoding "
-        b"/Differences [179 /lslash 185 /aogonek 191 /zdotaccent 202 /Eogonek "
+        b"/Differences [165 /Aogonek 179 /lslash 185 /aogonek 191 /zdotaccent 202 /Eogonek "
         b"234 /eogonek 241 /nacute] >> >>",
     ]
     page_ids = []

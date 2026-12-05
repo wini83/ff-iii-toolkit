@@ -61,7 +61,9 @@ class AliorStatement:
     operations: tuple[AliorOperation, ...]
 
 
-def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
+def parse_pdf(
+    source: str | PathLike[str] | BinaryIO | bytes, *, max_pages: int | None = None
+) -> AliorStatement:
     """Read one Alior statement in PDF order and verify each booked balance.
 
     Booking dates must be within the statement period. Operation dates can
@@ -84,6 +86,8 @@ def parse_pdf(source: str | PathLike[str] | BinaryIO | bytes) -> AliorStatement:
             raise AliorPdfParseError(1, "cannot read PDF pages") from None
         if not pages:
             raise AliorPdfParseError(1, "PDF contains no pages")
+        if max_pages is not None and len(pages) > max_pages:
+            raise AliorPdfParseError(1, f"PDF exceeds the {max_pages}-page limit")
 
         first = _page_text(pages[0])
         first_frame = _table_frame(pages[0], 1)
