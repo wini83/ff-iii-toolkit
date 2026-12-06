@@ -81,7 +81,10 @@ for (const theme of ['wireframe', 'black']) {
         'href',
         '/tx/reconcile'
       );
-      await expect(nav.getByRole('link')).toHaveCount(13);
+      await expect(
+        nav.getByRole('link', { name: 'Statement review', exact: true })
+      ).toHaveAttribute('href', '/tx/statement-review');
+      await expect(nav.getByRole('link')).toHaveCount(14);
       await page.screenshot({ path: testInfo.outputPath('navigation-focus.png') });
       await nav.getByText('Transactions', { exact: true }).click();
       await expect(nav.getByRole('link', { name: 'Categorize', exact: true })).toBeHidden();

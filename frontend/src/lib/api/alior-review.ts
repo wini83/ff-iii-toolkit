@@ -1,0 +1,76 @@
+import { apiRequest } from './auth';
+import { normalizeApiError } from './errors';
+import type { components } from './schema';
+
+export type StatementPreview = components['schemas']['StatementPreview'];
+export type AliorReview = components['schemas']['AliorReview'];
+export type OperationResult = components['schemas']['AliorOperationResult'];
+export type BalanceValue = components['schemas']['BalanceValue'];
+export type BalanceIssue = components['schemas']['BalanceComparison']['issues'][number];
+export type MonthlyBalances = components['schemas']['MonthlyBalances'];
+
+export async function uploadStatement(file: File): Promise<StatementPreview> {
+  const form = new FormData();
+  form.set('file', file);
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.POST('/api/reconciliation/alior/previews', {
+      body: form as unknown as never,
+      bodySerializer: () => form,
+      headers
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot read this statement', response.status);
+  return data;
+}
+
+export async function clearStatementPreviews(): Promise<number> {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.DELETE('/api/reconciliation/alior/previews', { headers })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot clear statement previews', response.status);
+  return data.removed;
+}
+
+export async function getStatement(previewId: string): Promise<StatementPreview> {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.GET('/api/reconciliation/alior/previews/{preview_id}', {
+      params: { path: { preview_id: previewId } },
+      headers
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Statement preview unavailable', response.status);
+  return data;
+}
+
+export async function getComparison(previewId: string, accountId?: number): Promise<AliorReview> {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.GET('/api/reconciliation/alior/previews/{preview_id}/comparison', {
+      params: { path: { preview_id: previewId }, query: { account_id: accountId } },
+      headers
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot compare with Firefly', response.status);
+  return data;
+}
+
+export async function getDailyBalances(
+  previewId: string,
+  accountId: number,
+  month: string,
+  signal: AbortSignal
+): Promise<MonthlyBalances> {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.GET('/api/reconciliation/alior/previews/{preview_id}/daily-balances', {
+      params: { path: { preview_id: previewId }, query: { account_id: accountId, month } },
+      headers,
+      signal
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot load daily balances', response.status);
+  return data;
+}

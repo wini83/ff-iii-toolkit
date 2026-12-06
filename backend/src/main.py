@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from api.routers.alior_review import router as alior_review_router
 from api.routers.allegro import router as allegro_router
 from api.routers.auth import router as auth_router
 from api.routers.blik_files import router as blik_router
@@ -31,6 +32,10 @@ from services.db.engine import (
 from services.db.init import DatabaseBootstrap
 from services.domain.blik import BlikApplyJob
 from services.infrastructure.redis import redis_connection
+from services.infrastructure.redis_previews import (
+    PreviewStoreUnavailable,
+    PreviewTooLarge,
+)
 from services.jobs.apply import ApplyJobManager
 from services.jobs.runtime import JobRuntime
 from services.jobs.store import (
@@ -45,14 +50,11 @@ from services.matching_cache.backend import (
     RedisMatchBackend,
 )
 from services.matching_cache.stores import AllegroMatchStore, BlikMatchStore
+from services.reconciliation.alior_preview import RedisAliorPreviewStore
 from services.snapshot.redis_store import RedisSnapshotStore, SnapshotStoreUnavailable
 from services.snapshot.store import InMemorySnapshotStore, SnapshotStore
 from services.velobank_import.redis_store import RedisVeloBankPreviewStore
-from services.velobank_import.session import (
-    PreviewStoreUnavailable,
-    PreviewTooLarge,
-    VeloBankPreviewStore,
-)
+from services.velobank_import.session import VeloBankPreviewStore
 from settings import settings
 from utils.logger import setup_logging
 
@@ -137,6 +139,9 @@ def create_app(
 
         async with redis_connection(settings.REDIS_URL) as redis:
             app.state.redis = redis
+            app.state.alior_preview_store = (
+                RedisAliorPreviewStore(redis) if redis is not None else None
+            )
             app.state.velobank_preview_store = (
                 RedisVeloBankPreviewStore(redis)
                 if redis is not None
@@ -195,6 +200,7 @@ def create_app(
                     with suppress(asyncio.CancelledError):
                         await cleanup
                 app.state.velobank_preview_store = None
+                app.state.alior_preview_store = None
                 tx_runtime = app.state.tx_application_runtime
                 blik_runtime = app.state.blik_application_runtime
                 managers = [
@@ -225,6 +231,7 @@ def create_app(
     app.include_router(tx_router)
     app.include_router(duplicates_router)
     app.include_router(reconciliation_router)
+    app.include_router(alior_review_router)
     app.include_router(statement_counterparty_router)
     app.include_router(allegro_router)
     app.include_router(metric_transactions_router)
