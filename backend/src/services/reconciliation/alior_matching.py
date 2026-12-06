@@ -7,7 +7,12 @@ from decimal import Decimal
 from itertools import accumulate
 from typing import Literal
 
-from ff_iii_luciferin.domain.models import SimplifiedAccount, SimplifiedTx
+from ff_iii_luciferin.domain.models import (
+    SimplifiedAccount,
+    SimplifiedAccountRef,
+    SimplifiedTx,
+    TxType,
+)
 from pydantic import BaseModel, Field
 
 from services.reconciliation.alior_descriptions import (
@@ -64,6 +69,10 @@ class AliorFireflyOperation(BaseModel):
     id: int
     date: date
     description: str
+    type: TxType
+    counterparty_name: str | None = None
+    counterparty_account_suffixes: list[str] = Field(default_factory=list)
+    notes: str | None = None
 
 
 class BookingDateDifference(BaseModel):
@@ -98,6 +107,27 @@ def _polish_account(value: str | None) -> str | None:
     )
 
 
+def _counterparty_accounts(
+    tx: SimplifiedTx, amount: Decimal, accounts_by_id: dict[int, SimplifiedAccount]
+) -> tuple[SimplifiedAccountRef | None, SimplifiedAccount | None]:
+    reference = tx.destination_account if amount < 0 else tx.source_account
+    return reference, accounts_by_id.get(reference.id) if reference else None
+
+
+def _counterparty_numbers(
+    reference: SimplifiedAccountRef | None, account: SimplifiedAccount | None
+) -> set[str]:
+    return {
+        number
+        for value in (
+            reference.iban if reference else None,
+            account.iban if account else None,
+            account.account_number if account else None,
+        )
+        if (number := _polish_account(value))
+    }
+
+
 def _matches_statement_title(statement_title: str, firefly_title: str) -> bool:
     """Accept extra word breaks inserted by PDF extraction."""
     statement_words = statement_title.split()
@@ -115,23 +145,14 @@ def _transfer_evidence(
     tx: SimplifiedTx,
     accounts_by_id: dict[int, SimplifiedAccount],
 ) -> Evidence | None:
-    counterparty = tx.destination_account if operation.amount < 0 else tx.source_account
-    account = accounts_by_id.get(counterparty.id) if counterparty else None
+    counterparty, account = _counterparty_accounts(tx, operation.amount, accounts_by_id)
     if any(
         normalize_title(candidate.name) in UNKNOWN_ACCOUNTS
         for candidate in (counterparty, account)
         if candidate is not None
     ):
         return "unknown_counterparty"
-    numbers = {
-        number
-        for value in (
-            counterparty.iban if counterparty else None,
-            account.iban if account else None,
-            account.account_number if account else None,
-        )
-        if (number := _polish_account(value))
-    }
+    numbers = _counterparty_numbers(counterparty, account)
     bank_account = _polish_account(operation.counterparty_account)
     title_match = (
         imported.kind == "other"
@@ -393,7 +414,8 @@ def compare_alior_operations(
                 AliorOperationResult(
                     bank=bank,
                     firefly=[
-                        _firefly_operation(live[tx_id][0]) for tx_id in firefly_ids
+                        _firefly_operation(*live[tx_id], accounts_by_id)
+                        for tx_id in firefly_ids
                     ],
                     amount=bank[0].amount,
                     currency=statement.currency,
@@ -430,7 +452,7 @@ def compare_alior_operations(
             rows.append(
                 AliorOperationResult(
                     bank=[],
-                    firefly=[_firefly_operation(tx)],
+                    firefly=[_firefly_operation(tx, amount, accounts_by_id)],
                     amount=amount,
                     currency=tx.currency.code,
                     status="extra",
@@ -448,5 +470,21 @@ def compare_alior_operations(
     )
 
 
-def _firefly_operation(tx: SimplifiedTx) -> AliorFireflyOperation:
-    return AliorFireflyOperation(id=tx.id, date=tx.date, description=tx.description)
+def _firefly_operation(
+    tx: SimplifiedTx, amount: Decimal, accounts_by_id: dict[int, SimplifiedAccount]
+) -> AliorFireflyOperation:
+    reference, account = _counterparty_accounts(tx, amount, accounts_by_id)
+    name = (reference.name.strip() if reference else "") or (
+        account.name.strip() if account else ""
+    )
+    return AliorFireflyOperation(
+        id=tx.id,
+        date=tx.date,
+        description=tx.description,
+        type=tx.type,
+        counterparty_name=name or None,
+        counterparty_account_suffixes=sorted(
+            {number[-4:] for number in _counterparty_numbers(reference, account)}
+        ),
+        notes=(tx.notes or "").strip() or None,
+    )

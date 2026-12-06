@@ -27,7 +27,7 @@ from services.reconciliation import alior_review as service
 from services.reconciliation.alior_pdf import parse_pdf
 from services.reconciliation.alior_preview import RedisAliorPreviewStore
 from tests.services.test_alior_pdf import ACCOUNT, _pdf, _statement_page
-from tests.services.test_reconciliation import transaction
+from tests.services.test_reconciliation import SHOP, transaction
 
 ROOT = "/api/reconciliation/alior/previews"
 NRB = ACCOUNT.replace(" ", "")
@@ -114,6 +114,9 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             SimplifiedAccount(1, "Alior", "asset", iban=f"PL {ACCOUNT}"),
             SimplifiedAccount(2, "Also Alior", "asset", account_number=NRB),
             SimplifiedAccount(3, "Another bank", "asset", account_number="0" * 26),
+            SimplifiedAccount(
+                SHOP.id, SHOP.name, "expense", account_number="1" * 22 + "4321"
+            ),
         ]
         fetch = AsyncMock(
             return_value=(
@@ -129,6 +132,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                         date=date(2026, 9, 2),
                         amount=Decimal("5"),
                         description="Extra",
+                        notes="Invoice reference 17",
                     ),
                     transaction(
                         id=13,
@@ -206,7 +210,17 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             rows = output["comparison"]["rows"]
             by_status = {row["status"]: row for row in rows}
             assert by_status["missing"]["bank"][0]["description"] == "Missing"
-            assert by_status["extra"]["firefly"][0]["id"] == 12
+            assert by_status["extra"]["firefly"] == [
+                {
+                    "id": 12,
+                    "date": "2026-09-02",
+                    "description": "Extra",
+                    "type": "withdrawal",
+                    "counterparty_name": SHOP.name,
+                    "counterparty_account_suffixes": ["4321"],
+                    "notes": "Invoice reference 17",
+                }
+            ]
             card = by_status["review"]
             assert card["reason"] == "date_difference"
             assert card["firefly"][0]["id"] == 13

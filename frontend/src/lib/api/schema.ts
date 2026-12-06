@@ -1207,6 +1207,13 @@ export interface components {
       date: string;
       /** Description */
       description: string;
+      type: components['schemas']['TxType'];
+      /** Counterparty Name */
+      counterparty_name?: string | null;
+      /** Counterparty Account Suffixes */
+      counterparty_account_suffixes?: string[];
+      /** Notes */
+      notes?: string | null;
     };
     /** AliorOperation */
     AliorOperation: {
@@ -1281,6 +1288,7 @@ export interface components {
       balances?: components['schemas']['BalanceComparison'][];
       balance_movement?: components['schemas']['BalanceMovement'] | null;
       comparison?: components['schemas']['AliorOperationsComparison'] | null;
+      /** Firefly Url */
       firefly_url?: string | null;
     };
     /** AllegroMatchResponse */
@@ -2483,6 +2491,12 @@ export interface components {
      * @enum {string}
      */
     TxTag: 'blik_done' | 'allegro_done' | 'rule_potential' | 'action_req' | 'do-usuniecia';
+    /**
+     * TxType
+     * @description Supported simplified transaction types.
+     * @enum {string}
+     */
+    TxType: 'withdrawal' | 'deposit' | 'transfer';
     /** UpdateSecretPayload */
     UpdateSecretPayload: {
       /** Alias */

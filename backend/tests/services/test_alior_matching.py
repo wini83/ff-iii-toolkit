@@ -212,6 +212,12 @@ def test_transfer_uses_counterparty_on_correct_side_and_name_is_secondary(
     }
     (row,) = compare([bank], [tx], metadata)
     assert (row.status, row.reason) == ("confirmed", "counterparty_account")
+    (firefly,) = row.firefly
+    assert firefly.counterparty_name == "Jan Testowy"
+    assert firefly.counterparty_account_suffixes == [ACCOUNT_NUMBER[-4:]]
+    assert firefly.type == tx.type
+    assert firefly.notes == tx.notes
+
     metadata[SHOP.id] = replace(metadata[SHOP.id], account_number=OTHER_NUMBER)
     result = compare([bank], [tx], metadata)
     if header == "PRZELEW P2P":

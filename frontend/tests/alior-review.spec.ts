@@ -134,7 +134,15 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   ...matchingCurrency,
                   bank: [transfer],
                   firefly: [
-                    { id: 19, date: '2026-10-01', description: 'Example transfer in Firefly' }
+                    {
+                      id: 19,
+                      date: '2026-10-01',
+                      description: 'Example transfer in Firefly',
+                      type: 'transfer',
+                      counterparty_name: 'Example recipient',
+                      counterparty_account_suffixes: ['1234'],
+                      notes: 'Invoice reference 17'
+                    }
                   ],
                   amount: transfer.amount,
                   status: 'review',
@@ -264,11 +272,17 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await page.getByRole('button', { name: 'Different date (1)' }).click();
   await expect(cards).toHaveCount(1);
   await expect(cards.first()).toContainText('Firefly date outside statement period');
+  const fireflyColumn = cards.getByRole('heading', { name: 'Firefly', exact: true }).locator('..');
+  await expect(fireflyColumn).toContainText('· Transfer');
+  await expect(fireflyColumn).toContainText('Counterparty Example recipient');
+  await expect(fireflyColumn).toContainText('Counterparty account •••• 1234');
+  await expect(fireflyColumn).toContainText('Notes Invoice reference 17');
 
   await page.getByRole('button', { name: 'Uncertain counterparty (1)' }).click();
   await expect(cards).toHaveCount(1);
   await expect(cards.first()).toContainText('Booking date and amount match');
   await expect(cards.first()).toContainText('4321');
+  await expect(fireflyColumn).toContainText('Counterparty account unavailable');
   await expect(cards.first()).not.toContainText('11111111111111111111114321');
   await expect(page.getByRole('link', { name: 'Open transaction #27 in Firefly' })).toHaveAttribute(
     'href',

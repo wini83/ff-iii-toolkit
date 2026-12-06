@@ -26,6 +26,11 @@
     extra: 'Extra in Firefly',
     zero: 'Zero amount'
   };
+  const transactionTypes: Record<api.OperationResult['firefly'][number]['type'], string> = {
+    withdrawal: 'Withdrawal',
+    deposit: 'Deposit',
+    transfer: 'Transfer'
+  };
   const reasons: Record<api.OperationResult['reason'], string> = {
     card_merchant: 'Same card merchant',
     blik_reference: 'Same BLIK reference type and value',
@@ -519,6 +524,7 @@
         <div class="space-y-3">
           {#each filtered.slice((page - 1) * pageSize, page * pageSize) as row (row)}
             {@const kind = category(row)}
+            {@const bankHasAccount = row.bank.some((operation) => operation.counterparty_account)}
             <article class="rounded-box border-base-300 bg-base-100 min-w-0 space-y-3 border p-4">
               <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span class="font-semibold tabular-nums">
@@ -563,6 +569,7 @@
                   <h5 class="text-sm font-semibold">Firefly</h5>
                   {#each row.firefly as operation (operation.id)}
                     {@const link = transactionLink(review?.firefly_url, operation.id)}
+                    {@const accountSuffixes = operation.counterparty_account_suffixes ?? []}
                     <div class="space-y-0.5">
                       <p class="wrap-anywhere">{operation.description}</p>
                       <p class="text-base-content/70 text-xs">
@@ -578,7 +585,27 @@
                             #{operation.id} ↗
                           </a>
                         {:else}#{operation.id}{/if}
+                        {#if operation.type}
+                          · {transactionTypes[operation.type]}
+                        {/if}
                       </p>
+                      {#if operation.counterparty_name}
+                        <p class="text-base-content/70 text-xs wrap-anywhere">
+                          Counterparty {operation.counterparty_name}
+                        </p>
+                      {/if}
+                      {#if accountSuffixes.length || bankHasAccount}
+                        <p class="text-base-content/70 text-xs">
+                          {accountSuffixes.length
+                            ? `Counterparty account ${accountSuffixes.map((suffix) => `•••• ${suffix}`).join(', ')}`
+                            : 'Counterparty account unavailable'}
+                        </p>
+                      {/if}
+                      {#if operation.notes}
+                        <p class="text-base-content/70 text-xs wrap-anywhere whitespace-pre-wrap">
+                          Notes {operation.notes}
+                        </p>
+                      {/if}
                     </div>
                   {:else}
                     <p class="text-base-content/70 text-sm">No Firefly entry</p>
