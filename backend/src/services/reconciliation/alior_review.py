@@ -90,6 +90,7 @@ _BALANCE_ERRORS: dict[str, BalanceIssue] = {
     "Balance is for a different date": "date_mismatch",
     "Balance is not for the end of the day": "not_end_of_day",
 }
+_DAILY_BALANCE_TIMEOUT = 15.0
 
 
 async def _firefly_balance(
@@ -151,7 +152,9 @@ async def read_monthly_balances(
     account_id: int,
     month: datetime.date,
 ) -> MonthlyBalances:
-    accounts = await client.fetch_accounts(account_type="all")
+    deadline = asyncio.get_running_loop().time() + _DAILY_BALANCE_TIMEOUT
+    async with asyncio.timeout_at(deadline):
+        accounts = await client.fetch_accounts(account_type="all")
     if account_id not in _matching_accounts(accounts, statement.account):
         raise InvalidReviewAccount(
             "Choose a Firefly account with the statement account number."
@@ -172,27 +175,29 @@ async def read_monthly_balances(
     # Limit concurrent reads against Firefly while loading a month.
     slots = asyncio.Semaphore(5)
 
-    async def read_day(day: datetime.date, bank: Decimal) -> DailyBalance:
+    async def read_day(point: DailyBalance) -> None:
         async with slots:
             value, issues = await _firefly_balance(
-                client, account_id, day, statement.currency
+                client, account_id, point.day, statement.currency
             )
-        firefly = value.amount if not issues else None
-        return DailyBalance(
-            day=day,
-            bank=bank,
-            firefly=firefly,
-            difference=bank - firefly if firefly is not None else None,
-        )
+        if not issues and value.amount is not None:
+            point.firefly = value.amount
+            point.difference = point.bank - value.amount
 
-    requests = []
+    days = []
     for ordinal in range(start.toordinal(), end.toordinal() + 1):
         day = datetime.date.fromordinal(ordinal)
         bank += movements[day]
-        requests.append(read_day(day, bank))
-    return MonthlyBalances(
-        currency=statement.currency, days=await asyncio.gather(*requests)
-    )
+        days.append(DailyBalance(day=day, bank=bank, firefly=None, difference=None))
+
+    timeout = asyncio.timeout_at(deadline)
+    try:
+        async with timeout:
+            await asyncio.gather(*(read_day(point) for point in days))
+    except TimeoutError:
+        if not timeout.expired():
+            raise
+    return MonthlyBalances(currency=statement.currency, days=days)
 
 
 async def compare_alior_statement(

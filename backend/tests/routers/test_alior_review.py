@@ -343,6 +343,46 @@ def test_daily_balances_carry_prior_month_movements_into_a_partial_month():
     assert all(point.difference == Decimal("0.00") for point in result.days)
 
 
+def test_daily_balances_deadline_keeps_available_points_and_cancels_pending_reads(
+    monkeypatch,
+):
+    async def exercise():
+        statement = replace(parse_pdf(statement_pdf()), date_to=date(2026, 10, 3))
+        firefly = AsyncMock()
+        firefly.fetch_accounts.return_value = [
+            SimplifiedAccount(1, "Alior", "asset", iban=NRB)
+        ]
+        cancelled = asyncio.Event()
+
+        async def daily_balance(account_id, *, on_date):
+            if on_date.day == 2:
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+            return AccountBalance(account_id, Decimal("965.99"), "PLN", on_date)
+
+        firefly.get_account_balance.side_effect = daily_balance
+        monkeypatch.setattr(service, "_DAILY_BALANCE_TIMEOUT", 0.05)
+        result = await asyncio.wait_for(
+            service.read_monthly_balances(
+                firefly, statement, account_id=1, month=date(2026, 10, 1)
+            ),
+            timeout=1,
+        )
+        assert cancelled.is_set()
+        assert [point.day.day for point in result.days] == [1, 2, 3]
+        assert [point.bank for point in result.days] == [Decimal("966.00")] * 3
+        assert [point.difference for point in result.days] == [
+            Decimal("0.01"),
+            None,
+            Decimal("0.01"),
+        ]
+        assert result.days[1].firefly is None
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize(
     ("amount", "reported_at", "currency", "expected", "difference"),
     [

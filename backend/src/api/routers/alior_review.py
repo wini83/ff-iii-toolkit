@@ -171,6 +171,8 @@ async def get_daily_balances(
         return await read_monthly_balances(
             review_client(), statement, account_id=account_id, month=month
         )
+    except TimeoutError:
+        raise HTTPException(504, "Timed out checking the Firefly account.") from None
     except InvalidReviewAccount as exc:
         raise HTTPException(422, str(exc)) from exc
     except FireflyAPIError:

@@ -316,15 +316,20 @@ def test_different_municipal_reference_does_not_match():
     assert [row.status for row in rows] == ["missing", "extra"]
 
 
-def test_fragmented_domestic_title_surfaces_an_extra_copy():
+@pytest.mark.parametrize(
+    ("copy_iban", "reason"),
+    [(None, "exact_description"), (ACCOUNT_NUMBER, "multiple_candidates")],
+)
+def test_fragmented_domestic_title_surfaces_an_extra_copy(copy_iban, reason):
     bank = operation(
         f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Jan Testowy Nowa Bankowość Mobilna Opłata SP n r 10",
         "-355.50",
         counterparty=ACCOUNT_NUMBER,
     )
     tx = transaction(id=10, description="Opłata SP nr 10", amount=Decimal("355.50"))
-    (row,) = compare([bank], [tx, replace(tx, id=11)])
-    assert (row.status, row.reason) == ("count_mismatch", "exact_description")
+    copy = replace(tx, id=11, destination_account=replace(SHOP, iban=copy_iban))
+    (row,) = compare([bank], [tx, copy])
+    assert (row.status, row.reason) == ("count_mismatch", reason)
     assert [entry.id for entry in row.firefly] == [10, 11]
 
 

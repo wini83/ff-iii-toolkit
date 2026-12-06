@@ -226,8 +226,13 @@ def _notices_header(text: str) -> str | None:
     if marker is None:
         return None
     header = text[: marker.start()]
-    if _OPERATIONS_HEADER not in header.splitlines() and not re.search(
-        rf"^{_DATE}(?= |$)", header, re.MULTILINE
+    notices = text[marker.end() :]
+    if (
+        _OPERATIONS_HEADER not in text.splitlines()
+        and not re.search(rf"^{_DATE}(?= |$)", header, re.MULTILINE)
+        and not re.search(
+            rf"^{_DATE} (?:.+? )?{_MONEY} {_MONEY}$", notices, re.MULTILINE
+        )
     ):
         return header
     return None

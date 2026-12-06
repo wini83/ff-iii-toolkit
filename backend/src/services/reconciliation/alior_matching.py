@@ -294,14 +294,15 @@ def _classify(
         if reason == "generic_blik":
             return "balanced_group", reason
         return ("confirmed" if reason in _STRONG else "review"), reason
-    if len(evidence) == 1 and all(len(edges[i]) == len(firefly_ids) for i in bank_ids):
-        reason = next(iter(evidence))
-        if reason in _STRONG or reason == "generic_blik":
+    if all(len(edges[i]) == len(firefly_ids) for i in bank_ids):
+        if len(evidence) == 1 and (evidence <= _STRONG or evidence == {"generic_blik"}):
             return (
                 "balanced_group"
                 if len(bank_ids) == len(firefly_ids)
                 else "count_mismatch"
-            ), reason
+            ), next(iter(evidence))
+        if len(bank_ids) != len(firefly_ids) and evidence <= _STRONG:
+            return "count_mismatch", "multiple_candidates"
     return "review", "multiple_candidates"
 
 
