@@ -246,6 +246,16 @@ def test_last_statement_page_may_contain_only_notices(
         _text(74, 680, notice),
         _text(70, 625, "Informacja dla klienta"),
     ]
+    if notice == DEPOSIT_NOTICE:
+        notices.extend(
+            [
+                _text(70, 785, "Data wyciągu: 2026.09.30"),
+                _text(
+                    70, 730, "Numer rachunku sprzed przeniesienia do Alior Banku SA:"
+                ),
+                _text(70, 720, ACCOUNT),
+            ]
+        )
     if extra_command is not None:
         notices.append(extra_command)
     statement_pages.insert(2, notices)
@@ -279,6 +289,29 @@ def test_notices_page_with_offsetting_operations_and_no_frame_is_rejected(
         _text(163, 570, "Zwrot"),
         _text(445, 570 - amount_offset, "+50,00"),
         _text(510, 570 - amount_offset, "1 000,00"),
+    ]
+    with pytest.raises(
+        AliorPdfParseError, match="Page 2: missing or invalid operations table frame"
+    ):
+        parse_pdf(_pdf([first, last]))
+
+
+def test_deposit_footer_does_not_hide_unreadable_operations():
+    first = _statement_page(1, 2, [], closing="1 000,00")
+    last = [
+        _text(70, 810, "Nr wyciągu: 10"),
+        _text(70, 795, "Wyciąg za okres: 2026.09.01 - 2026.09.30"),
+        _text(70, 775, "Strona 2 z 2"),
+        _text(70, 760, "Wyciąg z rachunku bankowego"),
+        _text(71, 697, "2026.09.3?"),
+        _text(163, 697, "Przelew"),
+        _text(445, 697, "-50,00"),
+        _text(510, 697, "950,00"),
+        _text(71, 626, "2026.09.3?"),
+        _text(163, 626, "Zwrot"),
+        _text(445, 626, "+50,00"),
+        _text(510, 626, "1 000,00"),
+        _text(70, 212, DEPOSIT_NOTICE),
     ]
     with pytest.raises(
         AliorPdfParseError, match="Page 2: missing or invalid operations table frame"

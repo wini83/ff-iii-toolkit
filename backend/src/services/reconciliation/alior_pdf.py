@@ -27,6 +27,11 @@ _DEPOSIT_NOTICE_START = (
     "Środki pieniężne zgromadzone na rachunku bankowym, "
     "dla którego został wygenerowany niniejszy wyciąg,"
 )
+_PREVIOUS_ACCOUNT_LABEL = "Numer rachunku sprzed przeniesienia do Alior Banku SA:"
+_CONTINUATION_HEADER_LINE = re.compile(
+    rf"(?:{_STATEMENT_NUMBER}|{_PERIOD}|{_PAGE_NUMBER}"
+    rf"|Data wyciągu: *{_DATE}|{re.escape(_STATEMENT_TITLE)})"
+)
 _APPENDIX_TITLE = "Zestawienie opłat"
 _APPENDIX_CONTINUATION = "Szczegółowe zestawienie zapłaconych opłat za rachunek"
 _APPENDIX_NO_FEES = "Brak opłat i naliczonych odsetek w okresie rozliczeniowym"
@@ -74,8 +79,8 @@ def parse_pdf(
 
     Booking dates must be within the statement period. Operation dates can
     precede it. All statement pages must carry the same statement number.
-    The last statement page may contain only notices. Optional fee-summary
-    appendix pages carry separate numbering.
+    The last statement page may contain only notices or the legal footer.
+    Optional fee-summary appendix pages carry separate numbering.
     Descriptions include the original detail lines, including any names,
     merchant text, payment references and account evidence printed by Alior.
     """
@@ -233,6 +238,11 @@ def _notices_header(text: str) -> str | None:
     if marker is None:
         return None
     header = text[: marker.start()]
+    if marker[0] == _DEPOSIT_NOTICE_START:
+        # The deposit notice also appears below transactions on ordinary pages.
+        header = _deposit_footer_header(header)
+        if header is None:
+            return None
     notices = text[marker.end() :]
     if (
         _OPERATIONS_HEADER not in text.splitlines()
@@ -243,6 +253,19 @@ def _notices_header(text: str) -> str | None:
     ):
         return header
     return None
+
+
+def _deposit_footer_header(text: str) -> str | None:
+    header, account_label, account = text.strip().partition(
+        f"\n{_PREVIOUS_ACCOUNT_LABEL}\n"
+    )
+    if account_label and not re.fullmatch(rf"(?:{_ACCOUNT}|[-–—])", account):
+        return None
+    if not all(
+        _CONTINUATION_HEADER_LINE.fullmatch(line) for line in header.splitlines()
+    ):
+        return None
+    return header
 
 
 def _statement_number(header: str, page: int) -> str:
