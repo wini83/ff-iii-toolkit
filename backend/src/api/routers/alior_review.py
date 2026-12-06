@@ -160,9 +160,10 @@ async def get_comparison(
     entry = await owned_preview(store, preview_id, user)
     client = review_client()
     try:
-        return await compare_alior_statement(
+        review = await compare_alior_statement(
             client, entry.statement, account_id=account_id
         )
+        return review.model_copy(update={"firefly_url": settings.FIREFLY_URL})
     except InvalidReviewAccount as exc:
         raise HTTPException(422, str(exc)) from exc
     except FireflyAPIError:

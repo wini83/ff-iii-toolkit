@@ -61,6 +61,7 @@ class AliorReview(BaseModel):
     balances: list[BalanceComparison] = Field(default_factory=list)
     balance_movement: BalanceMovement | None = None
     comparison: AliorOperationsComparison | None = None
+    firefly_url: str | None = None
 
 
 class InvalidReviewAccount(ValueError):

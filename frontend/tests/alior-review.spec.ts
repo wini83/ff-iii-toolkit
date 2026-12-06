@@ -58,6 +58,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   const opening = { amount: '100.00', date: '2026-08-31', currency: 'PLN' };
   let uploads = 0;
   let expired = false;
+  let balancesMatch = false;
 
   await page.route(
     (url) => url.pathname.startsWith('/api/'),
@@ -88,20 +89,21 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
           json: {
             accounts,
             account: accounts[1],
+            firefly_url: 'https://firefly.example/ledger/',
             balances: [
               {
                 kind: 'opening',
                 bank: opening,
-                firefly: { ...opening, amount: '79.99' },
-                issues: ['amount_mismatch'],
-                difference: '20.01'
+                firefly: balancesMatch ? opening : { ...opening, amount: '79.99' },
+                issues: balancesMatch ? [] : ['amount_mismatch'],
+                difference: balancesMatch ? '0.00' : '20.01'
               },
               {
                 kind: 'closing',
                 bank: closing,
-                firefly: { ...closing, amount: '65.02' },
-                issues: ['amount_mismatch'],
-                difference: '-0.02'
+                firefly: balancesMatch ? closing : { ...closing, amount: '65.02' },
+                issues: balancesMatch ? [] : ['amount_mismatch'],
+                difference: balancesMatch ? '0.00' : '-0.02'
               }
             ],
             balance_movement: {
@@ -132,14 +134,28 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   ...matchingCurrency,
                   bank: [transfer],
                   firefly: [
-                    { id: 19, date: '2026-09-12', description: 'Example transfer in Firefly' }
+                    { id: 19, date: '2026-10-01', description: 'Example transfer in Firefly' }
                   ],
                   amount: transfer.amount,
                   status: 'review',
                   reason: 'date_difference',
                   date_differences: [
-                    { bank: transfer.booking_date, firefly: '2026-09-12', days: 1 }
+                    { bank: transfer.booking_date, firefly: '2026-10-01', days: 20 }
                   ]
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [
+                    {
+                      ...transfer,
+                      description: 'Invoice payment',
+                      counterparty_account: '11111111111111111111114321'
+                    }
+                  ],
+                  firefly: [{ id: 27, date: transfer.booking_date, description: 'Invoice' }],
+                  amount: transfer.amount,
+                  status: 'review',
+                  reason: 'unknown_counterparty'
                 },
                 {
                   ...matchingCurrency,
@@ -215,48 +231,73 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await page.getByLabel('Firefly account', { exact: true }).selectOption('9');
   await page.getByRole('button', { name: 'Confirm account' }).click();
   await expect(page).toHaveURL(new RegExp(`preview_id=${id}&account_id=9`));
+  await expect(page.getByRole('heading', { name: 'Second Firefly account' })).toBeVisible();
   await expect(
-    page.getByRole('columnheader', { name: 'Difference (Alior − Firefly)' })
+    page.getByRole('heading', {
+      name: 'Balances differ · 4 transaction exceptions · 1 uncertain counterparty'
+    })
   ).toBeVisible();
-  await expect(page.getByRole('row', { name: /Opening.*\+20\.01 PLN/ })).toBeVisible();
+  await expect(page.getByText('Opening balance difference', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('+20.01 PLN', { exact: true }).filter({ visible: true })
+  ).toBeVisible();
+  const balanceDetails = page.getByText('Balance details', { exact: true });
+  const difference = page.getByRole('columnheader', { name: 'Difference (Alior − Firefly)' });
+  await expect(difference).toBeHidden();
+  await balanceDetails.click();
+  await expect(difference).toBeVisible();
   await expect(page.getByRole('row', { name: /Closing.*-0\.02 PLN/ })).toBeVisible();
   await expect(
     page.getByRole('row', { name: /Change during period.*-35\.00 PLN.*-14\.97 PLN.*-20\.03 PLN/ })
   ).toBeVisible();
-  await expect(
-    page.getByRole('row', { name: /Missing operation.*PDF page 4.*Missing in Firefly/ })
-  ).toBeVisible();
-  await expect(page.getByRole('row', { name: /Extra operation.*Extra in Firefly/ })).toBeVisible();
-  const status = page.getByRole('combobox', { name: 'Status', exact: true });
-  await expect(status).toHaveValue('attention');
-  await expect(page.getByRole('row', { name: /Confirmed pair|Group counts agree/ })).toHaveCount(0);
-  await expect(
-    page.getByRole('row', {
-      name: /Example transfer in Firefly.*Review candidate.*Alior booking.*Firefly.*\+1 d/
-    })
-  ).toBeVisible();
-  await expect(
-    page.getByRole('row', {
-      name: /Group count differs.*1 Alior.*2 Firefly.*Possible extra in Firefly \(1\)/
-    })
-  ).toHaveCount(1);
+  await balanceDetails.click();
 
-  await status.selectOption('all');
-  await expect(
-    page.getByRole('row', {
-      name: /Example shop.*PDF page 5.*Transakcja kartą debetową, Example shop.*Confirmed pair.*Same card merchant/
-    })
-  ).toBeVisible();
-  await expect(
-    page.getByRole('row', { name: /Group counts agree.*Same card merchant.*2 Alior.*2 Firefly/ })
-  ).toHaveCount(1);
-  await expect(page.getByRole('row', { name: /Group counts agree.*Same BLIK type/ })).toHaveCount(
-    2
+  const cards = page.getByRole('article');
+  const attention = page.getByRole('button', { name: 'Needs attention (5)' });
+  await expect(attention).toHaveAttribute('aria-pressed', 'true');
+  await expect(cards).toHaveCount(5);
+  await expect(cards.filter({ hasText: /Missing operation.*PDF page 4/ })).toHaveCount(1);
+  await expect(cards.filter({ hasText: /Possible extra in Firefly \(1\)/ })).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Different date (1)' }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText('Firefly date outside statement period');
+
+  await page.getByRole('button', { name: 'Uncertain counterparty (1)' }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText('Booking date and amount match');
+  await expect(cards.first()).toContainText('4321');
+  await expect(cards.first()).not.toContainText('11111111111111111111114321');
+  await expect(page.getByRole('link', { name: 'Open transaction #27 in Firefly' })).toHaveAttribute(
+    'href',
+    'https://firefly.example/ledger/transactions/show/27'
   );
 
+  await page.getByRole('button', { name: 'Matched (4)' }).click();
+  await expect(cards).toHaveCount(4);
+  await expect(cards.filter({ hasText: 'Same BLIK type' })).toHaveCount(2);
+  await expect(
+    cards
+      .filter({ hasText: 'Same BLIK type' })
+      .filter({ hasText: '2 Alior · 2 Firefly · -10.00 PLN each' })
+  ).toHaveCount(1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const cardSources = cards.first().getByRole('heading', { name: /^(Alior|Firefly)$/ });
+  const [alior, firefly] = await Promise.all([
+    cardSources.nth(0).boundingBox(),
+    cardSources.nth(1).boundingBox()
+  ]);
+  expect(firefly!.y).toBeGreaterThan(alior!.y);
+
+  balancesMatch = true;
   await page.reload();
-  await expect(page.getByRole('row', { name: /Missing operation/ })).toBeVisible();
-  await expect(status).toHaveValue('attention');
+  await expect(
+    page.getByRole('heading', { name: /Balances match · 4 transaction exceptions/ })
+  ).toBeVisible();
+  await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
+  await expect(attention).toHaveAttribute('aria-pressed', 'true');
   expect(uploads).toBe(1);
 
   expired = true;

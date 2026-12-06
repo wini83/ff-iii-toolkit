@@ -41,8 +41,42 @@
     no_candidate: 'No compatible operation found',
     zero_amount: 'Excluded from comparison'
   };
-  const needsAttention = (row: api.OperationResult) =>
-    row.status !== 'confirmed' && row.status !== 'zero' && row.status !== 'balanced_group';
+  const reviewFilters = [
+    { id: 'missing', label: 'Missing' },
+    { id: 'extra', label: 'Extra' },
+    { id: 'date_difference', label: 'Different date' },
+    { id: 'count_mismatch', label: 'Different count' },
+    { id: 'unknown_counterparty', label: 'Uncertain counterparty' },
+    { id: 'review', label: 'Other items to review' }
+  ] as const;
+  type ReviewFilter = (typeof reviewFilters)[number]['id'];
+  type Filter = 'attention' | ReviewFilter | 'matched' | 'zero' | 'all';
+
+  function category(row: api.OperationResult): Exclude<Filter, 'attention' | 'all'> {
+    if (row.status === 'confirmed' || row.status === 'balanced_group') return 'matched';
+    if (row.status !== 'review') return row.status;
+    if (row.reason === 'date_difference' || row.reason === 'unknown_counterparty') {
+      return row.reason;
+    }
+    return 'review';
+  }
+
+  const items = (count: number, singular: string, plural = `${singular}s`) =>
+    `${count} ${count === 1 ? singular : plural}`;
+
+  function transactionLink(base: string | null | undefined, id: number) {
+    if (!base) return;
+    try {
+      const url = new URL(base);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+      url.pathname = `${url.pathname.replace(/\/$/, '')}/transactions/show/${id}`;
+      url.search = '';
+      url.hash = '';
+      return url.href;
+    } catch {
+      return;
+    }
+  }
 
   let fileInput: HTMLInputElement;
   let files = $state<FileList>();
@@ -53,38 +87,47 @@
   let error = $state('');
   let unavailable = $state(false);
   let now = $state(Date.now());
-  let filter = $state<Status | 'all' | 'attention'>('attention');
+  let filter = $state<Filter>('attention');
   let page = $state(1);
 
   const expired = $derived(unavailable || (statement && Date.parse(statement.expires_at) <= now));
   const comparison = $derived(review?.comparison);
   const rows = $derived(comparison?.rows ?? []);
-  const attention = $derived(rows.filter(needsAttention));
-  const counts = $derived(
-    rows.reduce(
-      (counts, row) => {
-        counts[row.status] += 1;
-        return counts;
-      },
-      {
-        confirmed: 0,
-        balanced_group: 0,
-        count_mismatch: 0,
-        review: 0,
-        missing: 0,
-        extra: 0,
-        zero: 0
-      }
-    )
+  const grouped = $derived.by(() => {
+    const groups: Record<Exclude<Filter, 'all' | 'attention'>, api.OperationResult[]> = {
+      missing: [],
+      extra: [],
+      date_difference: [],
+      count_mismatch: [],
+      unknown_counterparty: [],
+      review: [],
+      matched: [],
+      zero: []
+    };
+    for (const row of rows) groups[category(row)].push(row);
+    return groups;
+  });
+  const attention = $derived(
+    rows.filter((row) => category(row) !== 'matched' && category(row) !== 'zero')
+  );
+  const discrepancies = $derived(attention.length - grouped.unknown_counterparty.length);
+  const balances = $derived(review?.balances ?? []);
+  const balanceSummary = $derived(
+    balances.some((balance) => balance.issues.includes('amount_mismatch'))
+      ? 'Balances differ'
+      : balances.length === 2 && balances.every((balance) => !balance.issues.length)
+        ? 'Balances match'
+        : 'Balance comparison incomplete'
   );
   const filtered = $derived(
-    filter === 'attention'
-      ? attention
-      : filter === 'all'
-        ? rows
-        : rows.filter((row) => row.status === filter)
+    filter === 'attention' ? attention : filter === 'all' ? rows : grouped[filter]
   );
   const totalPages = $derived(Math.max(1, Math.ceil(filtered.length / pageSize)));
+
+  function selectFilter(value: Filter) {
+    filter = value;
+    page = 1;
+  }
 
   function setUrl(previewId: string, accountId?: number) {
     const params = new URLSearchParams({ preview_id: previewId });
@@ -243,16 +286,20 @@
   {#if statement && !expired}
     <section class="space-y-3" aria-labelledby="statement-details">
       <div>
-        <h3 id="statement-details" class="text-lg font-semibold">Alior statement</h3>
+        <h3 id="statement-details" class="text-lg font-semibold">
+          {review?.account?.name ?? 'Alior statement'}
+        </h3>
         <p class="text-base-content/70 text-sm">
-          <span class="font-mono break-all">{statement.account}</span> · {statement.date_from} to {statement.date_to}
+          <span class="font-mono" aria-label="Account ending in {statement.account.slice(-4)}">
+            •••• {statement.account.slice(-4)}
+          </span>
+          · {statement.date_from} to {statement.date_to}
           ·
           {statement.currency} · {statement.operations.length} operations
         </p>
       </div>
 
       {#if review?.account}
-        <p><strong>Firefly account</strong> {review.account.name}</p>
         {#if review.accounts.length > 1}
           <div class="flex flex-wrap items-center gap-2">
             <label for="review-account" class="text-sm font-medium">Change matching account</label>
@@ -314,88 +361,148 @@
         </button>
       {/if}
 
-      <div class="overflow-x-auto">
-        <table class="table-sm table">
-          <caption class="sr-only">Opening and closing balances</caption>
-          <thead>
-            <tr>
-              <th>Balance</th><th>Alior</th><th>Firefly</th>
-              <th>Difference (Alior − Firefly)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#if review?.balances?.length}
-              {#each review.balances as balance (balance.kind)}
+      {#if comparison}
+        <div class="rounded-box border-base-300 bg-base-200 space-y-3 border p-4">
+          <h4 class="text-base font-semibold" aria-live="polite">
+            {balanceSummary} · {items(discrepancies, 'transaction exception')}
+            {#if grouped.unknown_counterparty.length}
+              · {items(
+                grouped.unknown_counterparty.length,
+                'uncertain counterparty',
+                'uncertain counterparties'
+              )}
+            {/if}
+          </h4>
+          <dl class="space-y-1 text-sm">
+            {#each balances as balance (balance.kind)}
+              <div class="flex flex-wrap justify-between gap-x-3">
+                <dt>
+                  {balance.kind === 'opening'
+                    ? 'Opening balance difference'
+                    : 'Closing balance difference'}
+                </dt>
+                <dd class="font-medium tabular-nums">
+                  {#if balance.difference != null}
+                    {Number(balance.difference) > 0 ? '+' : ''}{balance.difference}
+                    {balance.bank.currency}
+                  {:else}
+                    {balance.issues.map((issue) => balanceIssues[issue]).join(', ') ||
+                      'Unavailable'}
+                  {/if}
+                </dd>
+              </div>
+            {/each}
+          </dl>
+        </div>
+      {/if}
+      <details class="space-y-2" open={!comparison}>
+        <summary class="cursor-pointer text-sm font-medium">Balance details</summary>
+        <div class="overflow-x-auto">
+          <table class="table-sm table">
+            <caption class="sr-only">Opening and closing balances</caption>
+            <thead>
+              <tr>
+                <th>Balance</th><th>Alior</th><th>Firefly</th>
+                <th>Difference (Alior − Firefly)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#if review?.balances?.length}
+                {#each review.balances as balance (balance.kind)}
+                  <tr>
+                    <th scope="row">{balance.kind === 'opening' ? 'Opening' : 'Closing'}</th>
+                    <td>{@render balanceValue(balance.bank)}</td>
+                    <td>{@render balanceValue(balance.firefly)}</td>
+                    <td>
+                      {#if balance.difference != null && balance.issues.includes('amount_mismatch')}
+                        {@render balanceDifference(balance.difference, balance.bank.currency)}
+                      {:else if balance.issues.length}
+                        <span class="text-warning font-medium">
+                          {balance.issues.map((issue) => balanceIssues[issue]).join(', ')}
+                        </span>
+                      {:else}<span class="text-success font-medium">Matches</span>{/if}
+                    </td>
+                  </tr>
+                {/each}
+                {#if review.balance_movement}
+                  {@const movement = review.balance_movement}
+                  <tr class="border-base-300 border-t-2 tabular-nums">
+                    <th scope="row">Change during period</th>
+                    <td>{movement.bank} {movement.currency}</td>
+                    <td>{movement.firefly} {movement.currency}</td>
+                    <td>{@render balanceDifference(movement.difference, movement.currency)}</td>
+                  </tr>
+                {/if}
+              {:else}
                 <tr>
-                  <th scope="row">{balance.kind === 'opening' ? 'Opening' : 'Closing'}</th>
-                  <td>{@render balanceValue(balance.bank)}</td>
-                  <td>{@render balanceValue(balance.firefly)}</td>
-                  <td>
-                    {#if balance.difference != null && balance.issues.includes('amount_mismatch')}
-                      {@render balanceDifference(balance.difference, balance.bank.currency)}
-                    {:else if balance.issues.length}
-                      <span class="text-warning font-medium">
-                        {balance.issues.map((issue) => balanceIssues[issue]).join(', ')}
-                      </span>
-                    {:else}<span class="text-success font-medium">Matches</span>{/if}
-                  </td>
+                  <th scope="row">Opening</th><td>
+                    {@render balanceValue({
+                      amount: statement.opening_balance,
+                      currency: statement.currency,
+                      date: openingDate(statement.date_from)
+                    })}
+                  </td><td>—</td><td>Awaiting comparison</td>
                 </tr>
-              {/each}
-              {#if review.balance_movement}
-                {@const movement = review.balance_movement}
-                <tr class="border-base-300 border-t-2 tabular-nums">
-                  <th scope="row">Change during period</th>
-                  <td>{movement.bank} {movement.currency}</td>
-                  <td>{movement.firefly} {movement.currency}</td>
-                  <td>{@render balanceDifference(movement.difference, movement.currency)}</td>
+                <tr>
+                  <th scope="row">Closing</th><td>
+                    {@render balanceValue({
+                      amount: statement.closing_balance,
+                      currency: statement.currency,
+                      date: statement.date_to
+                    })}
+                  </td><td>—</td><td>Awaiting comparison</td>
                 </tr>
               {/if}
-            {:else}
-              <tr>
-                <th scope="row">Opening</th><td>
-                  {@render balanceValue({
-                    amount: statement.opening_balance,
-                    currency: statement.currency,
-                    date: openingDate(statement.date_from)
-                  })}
-                </td><td>—</td><td>Awaiting comparison</td>
-              </tr>
-              <tr>
-                <th scope="row">Closing</th><td>
-                  {@render balanceValue({
-                    amount: statement.closing_balance,
-                    currency: statement.currency,
-                    date: statement.date_to
-                  })}
-                </td><td>—</td><td>Awaiting comparison</td>
-              </tr>
-            {/if}
-          </tbody>
-        </table>
-      </div>
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
 
     {#if comparison}
       <section class="space-y-3" aria-labelledby="operations-heading">
-        <div class="flex flex-wrap items-end justify-between gap-2">
-          <h3 id="operations-heading" class="text-lg font-semibold">Operations</h3>
-          <div class="flex items-center gap-2 text-sm">
-            <label for="statement-operation-status">Status</label>
-            <select
-              id="statement-operation-status"
-              class="select select-bordered select-sm"
-              bind:value={filter}
-              onchange={() => {
-                page = 1;
-              }}
-            >
-              <option value="attention">Needs attention ({attention.length})</option>
-              <option value="all">All ({rows.length})</option>
-              {#each Object.entries(labels) as [status, label] (status)}
-                <option value={status}>{label} ({counts[status as Status]})</option>
-              {/each}
-            </select>
-          </div>
+        <h3 id="operations-heading" class="text-lg font-semibold">Operations</h3>
+        <div role="group" aria-label="Filter operations" class="flex flex-wrap gap-2">
+          <button
+            type="button"
+            class="btn btn-sm"
+            class:btn-active={filter === 'attention'}
+            aria-pressed={filter === 'attention'}
+            onclick={() => selectFilter('attention')}
+          >
+            Needs attention ({attention.length})
+          </button>
+          {#each reviewFilters as option (option.id)}
+            {#if grouped[option.id].length}
+              <button
+                type="button"
+                class="btn btn-sm"
+                class:btn-active={filter === option.id}
+                aria-pressed={filter === option.id}
+                onclick={() => selectFilter(option.id)}
+              >
+                {option.label} ({grouped[option.id].length})
+              </button>
+            {/if}
+          {/each}
+          <button
+            type="button"
+            class="btn btn-sm"
+            class:btn-active={filter === 'matched'}
+            aria-pressed={filter === 'matched'}
+            onclick={() => selectFilter('matched')}
+          >
+            Matched ({grouped.matched.length})
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm"
+            class:btn-active={filter === 'all'}
+            aria-pressed={filter === 'all'}
+            onclick={() => selectFilter('all')}
+          >
+            All ({rows.length})
+          </button>
         </div>
         {#if comparison.skipped_multipart || comparison.skipped_invalid || comparison.excluded_foreign_transfers}
           <p class="alert alert-warning" role="status">
@@ -404,81 +511,112 @@
           </p>
         {/if}
 
-        <div class="overflow-x-auto">
-          <table class="table-sm table">
-            <caption class="sr-only">Statement operations and Firefly matches</caption>
-            <thead>
-              <tr><th>Amount</th><th>Alior</th><th>Firefly</th><th>Result</th></tr>
-            </thead>
-            <tbody>
-              {#each filtered.slice((page - 1) * pageSize, page * pageSize) as row (row)}
-                <tr class="align-top">
-                  <td class="whitespace-nowrap tabular-nums">{row.amount} {row.currency}</td>
-                  <td class="min-w-48 break-words">
-                    <ul class="space-y-2">
-                      {#each row.bank as operation}
-                        <li>
-                          <p>{operation.description}</p>
-                          <p class="text-base-content/65 text-xs">
-                            {operation.booking_date} · PDF page {operation.page}
-                          </p>
-                          {#if operation.operation_date && operation.operation_date !== operation.booking_date}
-                            <p class="text-base-content/65 text-xs">
-                              Operation date {operation.operation_date}
-                            </p>
-                          {/if}
-                        </li>
-                      {:else}<li>—</li>{/each}
-                    </ul>
-                  </td>
-                  <td class="min-w-44 break-words">
-                    <ul class="space-y-2">
-                      {#each row.firefly as operation (operation.id)}
-                        <li>
-                          <p>{operation.description}</p>
-                          <p class="text-base-content/65 text-xs">
-                            {operation.date} · #{operation.id}
-                          </p>
-                        </li>
-                      {:else}<li>—</li>{/each}
-                    </ul>
-                  </td>
-                  <td class="min-w-40">
-                    <span class="font-medium">{labels[row.status]}</span>
-                    <p class="text-base-content/70 text-xs">{reasons[row.reason]}</p>
-                    {#if row.bank.length > 1 || row.firefly.length > 1}
-                      <p class="mt-1 text-xs">
-                        {row.bank.length} Alior · {row.firefly.length} Firefly
+        <div class="space-y-3">
+          {#each filtered.slice((page - 1) * pageSize, page * pageSize) as row (row)}
+            {@const kind = category(row)}
+            <article class="rounded-box border-base-300 bg-base-100 min-w-0 space-y-3 border p-4">
+              <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span class="font-semibold tabular-nums">{row.amount} {row.currency}</span>
+                <h4 class="font-medium">
+                  {kind === 'unknown_counterparty'
+                    ? 'Check counterparty account'
+                    : kind === 'date_difference'
+                      ? 'Different booking date'
+                      : labels[row.status]}
+                </h4>
+              </header>
+
+              <div class="grid gap-3 md:grid-cols-2">
+                <div class="rounded-box bg-base-200 min-w-0 space-y-2 p-3">
+                  <h5 class="text-sm font-semibold">Alior</h5>
+                  {#each row.bank as operation}
+                    <div class="space-y-0.5">
+                      <p class="wrap-anywhere">{operation.description}</p>
+                      <p class="text-base-content/70 text-xs">
+                        {operation.booking_date} · PDF page {operation.page}
                       </p>
+                      {#if operation.operation_date && operation.operation_date !== operation.booking_date}
+                        <p class="text-base-content/70 text-xs">
+                          Operation date {operation.operation_date}
+                        </p>
+                      {/if}
+                      {#if operation.counterparty_account}
+                        <p class="text-base-content/70 text-xs">
+                          Counterparty account •••• {operation.counterparty_account.slice(-4)}
+                        </p>
+                      {/if}
+                    </div>
+                  {:else}
+                    <p class="text-base-content/70 text-sm">No statement entry</p>
+                  {/each}
+                </div>
+
+                <div class="rounded-box bg-base-200 min-w-0 space-y-2 p-3">
+                  <h5 class="text-sm font-semibold">Firefly</h5>
+                  {#each row.firefly as operation (operation.id)}
+                    {@const link = transactionLink(review?.firefly_url, operation.id)}
+                    <div class="space-y-0.5">
+                      <p class="wrap-anywhere">{operation.description}</p>
+                      <p class="text-base-content/70 text-xs">
+                        {operation.date} ·
+                        {#if link}
+                          <a
+                            class="link"
+                            href={link}
+                            target="_blank"
+                            rel="external noopener noreferrer"
+                            aria-label="Open transaction #{operation.id} in Firefly"
+                          >
+                            #{operation.id} ↗
+                          </a>
+                        {:else}#{operation.id}{/if}
+                      </p>
+                    </div>
+                  {:else}
+                    <p class="text-base-content/70 text-sm">No Firefly entry</p>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="text-base-content/75 space-y-1 text-sm">
+                {#if kind === 'unknown_counterparty'}
+                  <p>Booking date and amount match. {reasons[row.reason]}.</p>
+                {:else}
+                  <p>{reasons[row.reason]}</p>
+                {/if}
+                {#if row.bank.length > 1 || row.firefly.length > 1}
+                  <p>
+                    {row.bank.length} Alior · {row.firefly.length} Firefly · {row.amount}
+                    {row.currency} each
+                  </p>
+                {/if}
+                {#if row.status === 'count_mismatch'}
+                  <p class="font-medium">
+                    {#if row.firefly.length > row.bank.length}
+                      Possible extra in Firefly ({row.firefly.length - row.bank.length})
+                    {:else}
+                      Possibly missing in Firefly ({row.bank.length - row.firefly.length})
                     {/if}
-                    {#if row.status === 'count_mismatch'}
-                      <p class="mt-1 text-xs font-medium">
-                        {#if row.firefly.length > row.bank.length}
-                          Possible extra in Firefly ({row.firefly.length - row.bank.length})
-                        {:else}
-                          Possibly missing in Firefly ({row.bank.length - row.firefly.length})
-                        {/if}
-                      </p>
+                  </p>
+                {/if}
+                {#each row.date_differences ?? [] as difference}
+                  <p>
+                    Alior booking {difference.bank} → Firefly {difference.firefly}
+                    ({difference.days > 0 ? '+' : ''}{difference.days} d)
+                    {#if difference.firefly < statement.date_from || difference.firefly > statement.date_to}
+                      · Firefly date outside statement period
                     {/if}
-                    {#each row.date_differences ?? [] as difference}
-                      <p class="mt-1 text-xs">
-                        Alior booking {difference.bank} → Firefly {difference.firefly}
-                        ({difference.days > 0 ? '+' : ''}{difference.days} d)
-                      </p>
-                    {/each}
-                  </td>
-                </tr>
-              {:else}
-                <tr>
-                  <td colspan="4">
-                    {filter === 'attention'
-                      ? 'No discrepancies or items to review.'
-                      : 'No operations with this status.'}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+                  </p>
+                {/each}
+              </div>
+            </article>
+          {:else}
+            <p class="text-base-content/70 text-sm" role="status">
+              {filter === 'attention'
+                ? 'No discrepancies or items to review.'
+                : 'No operations in this view.'}
+            </p>
+          {/each}
         </div>
         {#if totalPages > 1}
           <nav class="flex items-center gap-3 text-sm" aria-label="Operation pages">

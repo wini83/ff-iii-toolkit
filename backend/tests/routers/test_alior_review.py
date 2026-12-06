@@ -141,6 +141,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             )
         )
         monkeypatch.setattr(router, "review_client", lambda: firefly)
+        monkeypatch.setattr(router.settings, "FIREFLY_URL", "https://firefly.invalid")
         monkeypatch.setattr(service, "fetch_transactions_with_stats", fetch)
 
         by_date = {
@@ -195,6 +196,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             )
             output = reviewed.json()
             assert output["account"]["id"] == 1
+            assert output["firefly_url"] == "https://firefly.invalid"
             assert {
                 call.kwargs["on_date"]
                 for call in firefly.get_account_balance.await_args_list

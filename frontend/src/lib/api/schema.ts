@@ -1280,6 +1280,7 @@ export interface components {
       balances?: components['schemas']['BalanceComparison'][];
       balance_movement?: components['schemas']['BalanceMovement'] | null;
       comparison?: components['schemas']['AliorOperationsComparison'] | null;
+      firefly_url?: string | null;
     };
     /** AllegroMatchResponse */
     AllegroMatchResponse: {
