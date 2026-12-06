@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
+from itertools import accumulate
 from typing import Literal
 
 from ff_iii_luciferin.domain.models import SimplifiedAccount, SimplifiedTx
@@ -97,6 +98,16 @@ def _polish_account(value: str | None) -> str | None:
     )
 
 
+def _matches_p2p_title(statement_title: str, firefly_title: str) -> bool:
+    """Accept extra word breaks inserted by PDF extraction."""
+    statement_words = statement_title.split()
+    firefly_words = firefly_title.split()
+    if "".join(statement_words) != "".join(firefly_words):
+        return False
+    statement_boundaries = set(accumulate(map(len, statement_words)))
+    return statement_boundaries.issuperset(accumulate(map(len, firefly_words)))
+
+
 def _transfer_evidence(
     operation: AliorOperation,
     bank: AliorDescriptionEvidence,
@@ -122,9 +133,14 @@ def _transfer_evidence(
         if (number := _polish_account(value))
     }
     bank_account = _polish_account(operation.counterparty_account)
-    title_match = imported.kind == "other" and bank.operation_title == normalize_title(
-        tx.description
-    )
+    title_match = False
+    if imported.kind == "other" and bank.operation_title:
+        firefly_title = normalize_title(tx.description)
+        title_match = (
+            _matches_p2p_title(bank.operation_title, firefly_title)
+            if bank.kind == "p2p"
+            else bank.operation_title == firefly_title
+        )
     # Alior may print a shared processing account for phone transfers. A
     # different IBAN on a Firefly contact does not rule out that transaction.
     if bank.kind == "p2p" and title_match:

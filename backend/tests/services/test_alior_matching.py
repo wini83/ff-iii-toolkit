@@ -264,6 +264,17 @@ def test_transfer_uses_counterparty_on_correct_side_and_name_is_secondary(
             "Odsetki od limitu: 1.20 Odsetki od debetu: 0.00",
             "exact_description",
         ),
+        (
+            f"PRZELEW W RAMACH BANKU NA RACH OBCY {ACCOUNT_NUMBER} Klub Testowy "
+            "Nowa Bankowość Mobilna Składka + licencja",
+            "Składka + licencja",
+            "exact_description",
+        ),
+        (
+            "POBRANIE OPŁAT OKRESOWYCH Przedłużenie limitu w rachunku: 100.00",
+            "Przedłużenie limitu w rachunku: 100.00",
+            "exact_description",
+        ),
     ],
 )
 def test_statement_metadata_does_not_hide_reference_or_title(
@@ -285,23 +296,29 @@ def test_different_municipal_reference_does_not_match():
 
 
 @pytest.mark.parametrize(
-    ("title", "expected"),
-    [("Przelew na telefon BLIK", "review"), ("Składka testowa", "confirmed")],
+    ("statement_title", "firefly_title", "expected"),
+    [
+        ("Przelew na telefon BLIK", "Przelew na telefon BLIK", ["review"]),
+        ("Składka testowa", "Składka testowa", ["confirmed"]),
+        ("Zdjęcia klasowe Zo sia", "Zdjęcia klasowe Zosia", ["confirmed"]),
+        ("komunia, ręk awiczki", "komunia, rękawiczki", ["confirmed"]),
+        ("Składka do mnie", "Składka dom nie", ["missing", "extra"]),
+        ("Składka testowa", "Składka zawodowa", ["missing", "extra"]),
+    ],
 )
 def test_p2p_description_can_match_with_a_different_firefly_account_number(
-    title, expected
+    statement_title, firefly_title, expected
 ):
     bank = operation(
-        f"PRZELEW P2P {ACCOUNT_NUMBER} Jan Testowy BLIK {title}",
+        f"PRZELEW P2P {ACCOUNT_NUMBER} Jan Testowy BLIK {statement_title}",
         counterparty=ACCOUNT_NUMBER,
     )
     tx = transaction(
-        description=title,
+        description=firefly_title,
         amount=Decimal("18"),
         destination_account=replace(SHOP, iban=OTHER_NUMBER),
     )
-    (row,) = compare([bank], [tx])
-    assert row.status == expected
+    assert [row.status for row in compare([bank], [tx])] == expected
 
 
 def test_standing_order_to_own_account_matches_via_counterparty_number():

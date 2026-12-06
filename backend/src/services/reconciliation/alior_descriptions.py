@@ -44,7 +44,8 @@ _P2P_HEADER = re.compile(r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)")
 _P2P_DETAILS = re.compile(r"^(.+?) +blik +(.+)$")
 _GENERIC_P2P_TITLES = {"przelew p2p", "przelew na telefon blik"}
 _DOMESTIC_TRANSFER_HEADER = re.compile(
-    r"^(?:przelew (?:krajowy|własny)|zlecenie stałe|spłata kredytu)(?=[ ;]|$)"
+    r"^(?:przelew (?:krajowy|własny|w ramach banku na rach obcy)"
+    r"|zlecenie stałe|spłata kredytu)(?=[ ;]|$)"
 )
 _DOMESTIC_TRANSFER_COUNTERPARTY = re.compile(
     r"^(.+?) +nowa bankowość mobilna(?: +(.+)|$)"
@@ -56,6 +57,7 @@ _MUNICIPAL_REFERENCE = re.compile(r"\bab[0-9]{15,30}\b")
 _INTEREST_TITLE = re.compile(
     r"^kapitalizacja odsetek (?:negacr: *[0-9]+[.,][0-9]+ +)?(odsetki od .+)$"
 )
+_PERIODIC_FEE_TITLE = re.compile(r"^pobranie opłat okresowych +(.+)$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +156,8 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
         )
     if interest := _INTEREST_TITLE.match(title):
         return AliorDescriptionEvidence("other", operation_title=interest[1])
+    if fee := _PERIODIC_FEE_TITLE.match(title):
+        return AliorDescriptionEvidence("other", operation_title=fee[1])
 
     for header in _BLIK_HEADERS:
         if title == header or title.startswith((f"{header} ", f"{header};")):
