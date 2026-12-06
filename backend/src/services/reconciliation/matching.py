@@ -22,6 +22,12 @@ from services.reconciliation.models import (
 )
 from services.reconciliation.operation_groups import group_operations
 
+UNKNOWN_ACCOUNTS = {
+    "(unknown destination account)",
+    "(unknown source account)",
+    "unknown counterparty",
+}
+
 
 def normalize_title(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())

@@ -8,24 +8,28 @@ from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
+from services.infrastructure.redis_previews import (
+    MAX_PREVIEW_BYTES as MAX_PREVIEW_BYTES,
+)
+from services.infrastructure.redis_previews import (
+    MAX_PREVIEWS_GLOBAL as MAX_PREVIEWS_GLOBAL,
+)
+from services.infrastructure.redis_previews import (
+    MAX_PREVIEWS_PER_USER as MAX_PREVIEWS_PER_USER,
+)
+from services.infrastructure.redis_previews import (
+    PREVIEW_TTL_SECONDS as PREVIEW_TTL_SECONDS,
+)
+from services.infrastructure.redis_previews import (
+    PreviewNotFound as PreviewNotFound,
+)
+from services.infrastructure.redis_previews import (
+    PreviewStoreUnavailable as PreviewStoreUnavailable,
+)
+from services.infrastructure.redis_previews import (
+    PreviewTooLarge as PreviewTooLarge,
+)
 from services.velobank_import.parser import VeloBankStatement
-
-MAX_PREVIEW_BYTES = 2 * 1024 * 1024
-MAX_PREVIEWS_PER_USER = 5
-MAX_PREVIEWS_GLOBAL = 100
-PREVIEW_TTL_SECONDS = 1800
-
-
-class PreviewNotFound(LookupError):
-    """Missing, expired or inaccessible preview."""
-
-
-class PreviewStoreUnavailable(RuntimeError):
-    """Preview storage failed; never silently switch back to process memory."""
-
-
-class PreviewTooLarge(ValueError):
-    """Serialized preview exceeds the storage budget."""
 
 
 @dataclass(frozen=True)

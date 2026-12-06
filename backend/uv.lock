@@ -470,7 +470,7 @@ wheels = [
 
 [[package]]
 name = "ff-iii-luciferin"
-version = "1.4.0"
+version = "1.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aenum" },
@@ -479,9 +479,9 @@ dependencies = [
     { name = "pydantic-core" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8d/32/e791e81823b6bc6988d1639b34f51f441de337e683c6c8afc2dc4ea3b3b5/ff_iii_luciferin-1.4.0.tar.gz", hash = "sha256:7379871c41b6daf221552c93b21888c4a6abcd0026b7695774255d8ab8777991", size = 106394, upload-time = "2026-11-25T16:36:39.969Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f7/35/8c8ede48a414ee558e764061abfe2753f1b9a537fad8aa1d792de9c5e0f6/ff_iii_luciferin-1.5.1.tar.gz", hash = "sha256:15e803ad4e28110e8a2a8389c35d056426ec09268c5f7b30138ab0d0e99c46c5", size = 108739, upload-time = "2026-12-03T15:38:13.714Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6c/68/bdd2161eef824a9084768ca4d30f7504f8679296c63e299f74dda8c907bf/ff_iii_luciferin-1.4.0-py3-none-any.whl", hash = "sha256:c8459c59f1d0188feadb012762d042c6491fb788127b00f0d3bef333efb534d3", size = 448311, upload-time = "2026-11-25T16:36:38.594Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/53/0ff352b893df361dde940e28f8b542efa47c283059f4ddfa43648dac10b4/ff_iii_luciferin-1.5.1-py3-none-any.whl", hash = "sha256:2bcb6b3dd8f42271e0292c666b9e7aedafaf81becaaca59c2354922be109455d", size = 449289, upload-time = "2026-12-03T15:38:12.649Z" },
 ]
 
 [[package]]
@@ -529,7 +529,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=25.1.0" },
     { name = "cryptography", specifier = ">=45.0.0" },
     { name = "fastapi", specifier = ">=0.141.1" },
-    { name = "ff-iii-luciferin", specifier = ">=1.4.0,<2" },
+    { name = "ff-iii-luciferin", specifier = ">=1.5.1,<2" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "pandas", specifier = ">=2.3.3" },
     { name = "pandas-stubs", specifier = ">=2.3.3.251201" },

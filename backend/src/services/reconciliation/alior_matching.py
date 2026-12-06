@@ -1,0 +1,491 @@
+"""Read-only operation comparisons for validated Alior PDFs."""
+
+from collections import defaultdict, deque
+from collections.abc import Iterator
+from datetime import date
+from decimal import Decimal
+from itertools import accumulate
+from typing import Literal
+
+from ff_iii_luciferin.domain.models import (
+    SimplifiedAccount,
+    SimplifiedAccountRef,
+    SimplifiedTx,
+    TxType,
+)
+from pydantic import BaseModel, Field
+
+from services.reconciliation.alior_descriptions import (
+    AliorDescriptionEvidence,
+    has_matching_card_merchant,
+    normalize_alior_description,
+)
+from services.reconciliation.alior_pdf import AliorOperation, AliorStatement
+from services.reconciliation.matching import (
+    UNKNOWN_ACCOUNTS,
+    account_movement,
+    account_number,
+    normalize_title,
+)
+
+Evidence = Literal[
+    "card_merchant",
+    "blik_reference",
+    "municipal_reference",
+    "generic_blik",
+    "counterparty_account",
+    "counterparty_name",
+    "unknown_counterparty",
+    "exact_description",
+    "insufficient_evidence",
+]
+Status = Literal[
+    "confirmed",
+    "balanced_group",
+    "count_mismatch",
+    "review",
+    "missing",
+    "extra",
+    "zero",
+]
+Reason = (
+    Evidence
+    | Literal["multiple_candidates", "date_difference", "no_candidate", "zero_amount"]
+)
+_STRONG = {
+    "card_merchant",
+    "blik_reference",
+    "municipal_reference",
+    "counterparty_account",
+    "exact_description",
+}
+_PURCHASE = {"blik_online", "blik_generic"}
+_TRANSFERS = {"p2p", "domestic_transfer"}
+_BLIK_REFERENCED = _PURCHASE | {"blik_refund", "blik_cashback"}
+_KNOWN_KINDS = _BLIK_REFERENCED | _TRANSFERS | {"card"}
+
+
+class AliorFireflyOperation(BaseModel):
+    id: int
+    date: date
+    description: str
+    type: TxType
+    counterparty_name: str | None = None
+    counterparty_account_suffixes: list[str] = Field(default_factory=list)
+    notes: str | None = None
+
+
+class BookingDateDifference(BaseModel):
+    bank: date
+    firefly: date
+    days: int
+
+
+class AliorOperationResult(BaseModel):
+    bank: list[AliorOperation]
+    firefly: list[AliorFireflyOperation]
+    amount: Decimal
+    currency: str
+    status: Status
+    reason: Reason
+    date_differences: list[BookingDateDifference] = Field(default_factory=list)
+
+
+class AliorOperationsComparison(BaseModel):
+    rows: list[AliorOperationResult]
+    skipped_multipart: int
+    skipped_invalid: int
+    excluded_foreign_transfers: int
+
+
+def _polish_account(value: str | None) -> str | None:
+    normalized = account_number(value or "")
+    return (
+        normalized
+        if len(normalized) == 26 and normalized.isascii() and normalized.isdecimal()
+        else None
+    )
+
+
+def _counterparty_accounts(
+    tx: SimplifiedTx, amount: Decimal, accounts_by_id: dict[int, SimplifiedAccount]
+) -> tuple[SimplifiedAccountRef | None, SimplifiedAccount | None]:
+    reference = tx.destination_account if amount < 0 else tx.source_account
+    return reference, accounts_by_id.get(reference.id) if reference else None
+
+
+def _counterparty_numbers(
+    reference: SimplifiedAccountRef | None, account: SimplifiedAccount | None
+) -> set[str]:
+    return {
+        number
+        for value in (
+            reference.iban if reference else None,
+            account.iban if account else None,
+            account.account_number if account else None,
+        )
+        if (number := _polish_account(value))
+    }
+
+
+def _matches_statement_title(statement_title: str, firefly_title: str) -> bool:
+    """Accept extra word breaks inserted by PDF extraction."""
+    statement_words = statement_title.split()
+    firefly_words = firefly_title.split()
+    if "".join(statement_words) != "".join(firefly_words):
+        return False
+    statement_boundaries = set(accumulate(map(len, statement_words)))
+    return statement_boundaries.issuperset(accumulate(map(len, firefly_words)))
+
+
+def _transfer_evidence(
+    operation: AliorOperation,
+    bank: AliorDescriptionEvidence,
+    imported: AliorDescriptionEvidence,
+    tx: SimplifiedTx,
+    accounts_by_id: dict[int, SimplifiedAccount],
+) -> Evidence | None:
+    counterparty, account = _counterparty_accounts(tx, operation.amount, accounts_by_id)
+    if any(
+        normalize_title(candidate.name) in UNKNOWN_ACCOUNTS
+        for candidate in (counterparty, account)
+        if candidate is not None
+    ):
+        return "unknown_counterparty"
+    numbers = _counterparty_numbers(counterparty, account)
+    bank_account = _polish_account(operation.counterparty_account)
+    title_match = (
+        imported.kind == "other"
+        and bank.operation_title is not None
+        and _matches_statement_title(
+            bank.operation_title, normalize_title(tx.description)
+        )
+    )
+    # Alior may print a shared processing account for phone transfers. A
+    # different IBAN on a Firefly contact does not rule out that transaction.
+    if bank.kind == "p2p" and title_match:
+        return "exact_description"
+    if bank_account:
+        if bank_account in numbers:
+            return "counterparty_account"
+        if numbers and not (bank.kind == imported.kind == "p2p"):
+            return "insufficient_evidence" if title_match else None
+    if title_match:
+        return "exact_description"
+    names = {
+        imported.counterparty_name,
+        normalize_title(counterparty.name) if counterparty else None,
+        normalize_title(account.name) if account else None,
+    }
+    if bank.counterparty_name and bank.counterparty_name in names:
+        return "counterparty_name"
+    return "insufficient_evidence"
+
+
+def _evidence(
+    operation: AliorOperation,
+    bank: AliorDescriptionEvidence,
+    tx: SimplifiedTx,
+    firefly: AliorDescriptionEvidence,
+    accounts_by_id: dict[int, SimplifiedAccount],
+) -> Evidence | None:
+    if (
+        bank.kind != firefly.kind
+        and bank.kind in _KNOWN_KINDS
+        and firefly.kind in _KNOWN_KINDS
+        and not {bank.kind, firefly.kind} <= _PURCHASE
+    ):
+        return None
+    if bank.kind == "card":
+        if has_matching_card_merchant(bank, firefly):
+            return "card_merchant"
+        if bank.card_merchant and firefly.card_merchant:
+            return None
+        return "insufficient_evidence"
+    if bank.kind in _BLIK_REFERENCED:
+        if (
+            bank.payment_reference_kind
+            and bank.payment_reference_kind == firefly.payment_reference_kind
+        ):
+            return (
+                "blik_reference"
+                if bank.payment_reference == firefly.payment_reference
+                else None
+            )
+        return "generic_blik" if firefly.kind != "other" else "insufficient_evidence"
+    if bank.kind in _TRANSFERS:
+        return _transfer_evidence(operation, bank, firefly, tx, accounts_by_id)
+    if bank.municipal_reference and firefly.municipal_reference:
+        return (
+            "municipal_reference"
+            if bank.municipal_reference == firefly.municipal_reference
+            else None
+        )
+    if firefly.kind == "other" and normalize_title(
+        bank.operation_title or operation.description
+    ) == normalize_title(firefly.operation_title or tx.description):
+        return "exact_description"
+    return "insufficient_evidence"
+
+
+def _components(
+    edges: dict[int, dict[int, Evidence]],
+) -> Iterator[tuple[list[int], list[int]]]:
+    """Yield connected candidates together so none can be assigned twice."""
+    reverse: dict[int, list[int]] = defaultdict(list)
+    for bank_id, candidates in edges.items():
+        for firefly_id in candidates:
+            reverse[firefly_id].append(bank_id)
+
+    seen: set[int] = set()
+    for start in edges:
+        if start in seen:
+            continue
+        queue = deque([start])
+        seen.add(start)
+        bank_ids = []
+        firefly_ids: set[int] = set()
+        while queue:
+            bank_id = queue.popleft()
+            bank_ids.append(bank_id)
+            for firefly_id in edges[bank_id]:
+                if firefly_id in firefly_ids:
+                    continue
+                firefly_ids.add(firefly_id)
+                for other in reverse[firefly_id]:
+                    if other not in seen:
+                        seen.add(other)
+                        queue.append(other)
+        yield sorted(bank_ids), sorted(firefly_ids)
+
+
+def _booking_components(
+    edges: dict[int, dict[int, Evidence]],
+) -> Iterator[tuple[list[int], list[int], dict[int, dict[int, Evidence]]]]:
+    for bank_ids, firefly_ids in _components(edges):
+        strong = {
+            bank_id: {
+                tx_id: reason
+                for tx_id, reason in edges[bank_id].items()
+                if reason in _STRONG
+            }
+            for bank_id in bank_ids
+        }
+        strong_targets = {
+            tx_id for candidates in strong.values() for tx_id in candidates
+        }
+        # We can ignore weak cross-pairings only when every entry in the group
+        # already has one unique strong counterpart.
+        if len(bank_ids) == len(firefly_ids) == len(strong_targets) and all(
+            len(candidates) == 1 for candidates in strong.values()
+        ):
+            for bank_id, candidates in strong.items():
+                yield [bank_id], list(candidates), strong
+        else:
+            yield bank_ids, firefly_ids, edges
+
+
+def _classify(
+    bank_ids: list[int], firefly_ids: list[int], edges: dict[int, dict[int, Evidence]]
+) -> tuple[Status, Reason]:
+    evidence = {reason for bank_id in bank_ids for reason in edges[bank_id].values()}
+    if len(bank_ids) == len(firefly_ids) == 1:
+        reason = next(iter(evidence))
+        if reason == "generic_blik":
+            return "balanced_group", reason
+        return ("confirmed" if reason in _STRONG else "review"), reason
+    if all(len(edges[i]) == len(firefly_ids) for i in bank_ids):
+        if len(evidence) == 1 and (evidence <= _STRONG or evidence == {"generic_blik"}):
+            return (
+                "balanced_group"
+                if len(bank_ids) == len(firefly_ids)
+                else "count_mismatch"
+            ), next(iter(evidence))
+        if len(bank_ids) != len(firefly_ids) and evidence <= _STRONG:
+            return "count_mismatch", "multiple_candidates"
+    return "review", "multiple_candidates"
+
+
+def compare_alior_operations(
+    statement: AliorStatement,
+    transactions: list[SimplifiedTx],
+    account_id: int,
+    accounts_by_id: dict[int, SimplifiedAccount],
+    *,
+    skipped_multipart: int,
+    skipped_invalid: int,
+) -> AliorOperationsComparison:
+    indexed: dict[tuple[date, str, Decimal], list[SimplifiedTx]] = defaultdict(list)
+    live: dict[int, tuple[SimplifiedTx, Decimal]] = {}
+    excluded = 0
+    for tx in transactions:
+        movement = account_movement(tx, account_id)
+        if movement is not None:
+            indexed[tx.date, tx.currency.code, movement].append(tx)
+            live[tx.id] = (tx, movement)
+        elif (
+            statement.date_from <= tx.date <= statement.date_to
+            and tx.fx
+            and tx.type.value == "transfer"
+            and tx.destination_account
+            and tx.destination_account.id == account_id
+        ):
+            excluded += 1
+
+    operations = statement.operations
+    bank_evidence = [normalize_alior_description(op.description) for op in operations]
+    firefly_evidence = {
+        tx_id: normalize_alior_description(tx.description)
+        for tx_id, (tx, _) in live.items()
+    }
+    rows: list[AliorOperationResult] = []
+    used_bank: set[int] = set()
+    used_firefly: set[int] = set()
+
+    # Prefer strong evidence on the booking day, then on alternate dates.
+    # Weak same-day candidates must not hide a better candidate on another day.
+    for phase in ("booking", "alternate", "remaining"):
+        shifted = phase == "alternate"
+        edges: dict[int, dict[int, Evidence]] = {}
+        for index, operation in enumerate(operations):
+            if index in used_bank or not operation.amount:
+                continue
+            candidates = {}
+            booking_day = operation.booking_date
+            days = {booking_day}
+            if shifted:
+                ordinal = booking_day.toordinal()
+                days = {
+                    date.fromordinal(day)
+                    for day in (ordinal - 1, ordinal + 1)
+                    if 1 <= day <= date.max.toordinal()
+                }
+                if operation.operation_date and operation.operation_date != booking_day:
+                    days.add(operation.operation_date)
+            for day in days:
+                key = (day, statement.currency, operation.amount)
+                for tx in indexed.get(key, ()):
+                    if tx.id in used_firefly:
+                        continue
+                    reason = _evidence(
+                        operation,
+                        bank_evidence[index],
+                        tx,
+                        firefly_evidence[tx.id],
+                        accounts_by_id,
+                    )
+                    if reason is not None and (not shifted or reason in _STRONG):
+                        candidates[tx.id] = reason
+            if candidates:
+                edges[index] = candidates
+
+        components = (
+            _booking_components(edges)
+            if phase == "booking"
+            else (
+                (bank_ids, firefly_ids, edges)
+                for bank_ids, firefly_ids in _components(edges)
+            )
+        )
+        for bank_ids, firefly_ids, component_edges in components:
+            if phase == "booking" and not any(
+                evidence in _STRONG
+                for index in bank_ids
+                for evidence in component_edges[index].values()
+            ):
+                continue
+            bank = [operations[index] for index in bank_ids]
+            date_pairs = (
+                sorted(
+                    {
+                        (operations[index].booking_date, live[tx_id][0].date)
+                        for index in bank_ids
+                        for tx_id in component_edges[index]
+                    }
+                )
+                if shifted
+                else []
+            )
+            status, reason = (
+                ("review", "date_difference")
+                if shifted
+                else _classify(bank_ids, firefly_ids, component_edges)
+            )
+            rows.append(
+                AliorOperationResult(
+                    bank=bank,
+                    firefly=[
+                        _firefly_operation(*live[tx_id], accounts_by_id)
+                        for tx_id in firefly_ids
+                    ],
+                    amount=bank[0].amount,
+                    currency=statement.currency,
+                    status=status,
+                    reason=reason,
+                    date_differences=[
+                        BookingDateDifference(
+                            bank=day, firefly=other, days=(other - day).days
+                        )
+                        for day, other in date_pairs
+                    ],
+                )
+            )
+            used_bank.update(bank_ids)
+            used_firefly.update(firefly_ids)
+
+    for index, operation in enumerate(operations):
+        if index not in used_bank:
+            rows.append(
+                AliorOperationResult(
+                    bank=[operation],
+                    firefly=[],
+                    amount=operation.amount,
+                    currency=statement.currency,
+                    status="missing" if operation.amount else "zero",
+                    reason="no_candidate" if operation.amount else "zero_amount",
+                )
+            )
+    for tx_id, (tx, amount) in live.items():
+        if (
+            tx_id not in used_firefly
+            and statement.date_from <= tx.date <= statement.date_to
+        ):
+            rows.append(
+                AliorOperationResult(
+                    bank=[],
+                    firefly=[_firefly_operation(tx, amount, accounts_by_id)],
+                    amount=amount,
+                    currency=tx.currency.code,
+                    status="extra",
+                    reason="no_candidate",
+                )
+            )
+    rows.sort(
+        key=lambda row: row.bank[0].booking_date if row.bank else row.firefly[0].date
+    )
+    return AliorOperationsComparison(
+        rows=rows,
+        skipped_multipart=skipped_multipart,
+        skipped_invalid=skipped_invalid,
+        excluded_foreign_transfers=excluded,
+    )
+
+
+def _firefly_operation(
+    tx: SimplifiedTx, amount: Decimal, accounts_by_id: dict[int, SimplifiedAccount]
+) -> AliorFireflyOperation:
+    reference, account = _counterparty_accounts(tx, amount, accounts_by_id)
+    name = (reference.name.strip() if reference else "") or (
+        account.name.strip() if account else ""
+    )
+    return AliorFireflyOperation(
+        id=tx.id,
+        date=tx.date,
+        description=tx.description,
+        type=tx.type,
+        counterparty_name=name or None,
+        counterparty_account_suffixes=sorted(
+            {number[-4:] for number in _counterparty_numbers(reference, account)}
+        ),
+        notes=(tx.notes or "").strip() or None,
+    )

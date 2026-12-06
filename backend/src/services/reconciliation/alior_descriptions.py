@@ -17,6 +17,14 @@ _BLIK_HEADERS = (
     "płatność blik w internecie",
     "transakcja blik w internecie",
 )
+_GENERIC_BLIK_TITLES = {
+    "blik",
+    "płatność blik",
+    "transakcja blik",
+    "płatność blik online",
+    "płatność blik w sklepie",
+    "płatność blik w terminalu",
+}
 _ACCOUNT_PREFIX = re.compile(r"^(?:pl *)?(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6}) +")
 _DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}"
 _BLIK_DOMAIN = re.compile(rf"(?:^|## *)({_DOMAIN})(?=[ /]|$)")
@@ -27,11 +35,31 @@ _BLIK_REFUND_HEADER = re.compile(
     r"^(?:blik - zwrot płatności|zwrot płatności blik)(?=[ ;]|$)"
 )
 _BLIK_REFUND_REFERENCE = re.compile(r"(?<!\w)([0-9]+) *; *płatność blik *;")
+_BLIK_REFUND_DETAILS = re.compile(r"^([0-9]+) *; *płatność blik *; *zwrot\b")
+_BLIK_CASHBACK_HEADER = re.compile(r"^blik - wypłata przez terminal(?= |$)")
+_BLIK_CASHBACK_REFERENCE = re.compile(
+    r"(?<!\w)([0-9]+) *; *płatność blik z cashbac *k *; *obciążenie\b"
+)
 _P2P_HEADER = re.compile(r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)")
-_P2P_COUNTERPARTY = re.compile(r"^(.+?) +blik +przelew na telefon blik(?=[ ;]|$)")
-_DOMESTIC_TRANSFER_HEADER = re.compile(r"^przelew krajowy(?=[ ;]|$)")
+_P2P_DETAILS = re.compile(r"^(.+?) +blik +(.+)$")
+_GENERIC_P2P_TITLES = {"przelew p2p", "przelew na telefon blik"}
+_DOMESTIC_TRANSFER_HEADER = re.compile(
+    r"^(?:przelew (?:krajowy|własny|w ramach banku na rach obcy)"
+    r"|przelew express elixir|zlecenie stałe|spłata kredytu)(?=[ ;]|$)"
+)
 _DOMESTIC_TRANSFER_COUNTERPARTY = re.compile(
-    r"^(.+?) +nowa bankowość mobilna(?=[ ;]|$)"
+    r"^(.+?) +(?:nowa bankowość mobilna|bankowość internetowa)(?: +(.+)|$)"
+)
+_MUNICIPAL_HEADER = re.compile(
+    r"^zakup biletu (?:komunikacji miejskiej|parkingowego)\b"
+)
+_MUNICIPAL_REFERENCE = re.compile(r"\bab[0-9]{15,30}\b")
+_INTEREST_TITLE = re.compile(
+    r"^kapitalizacja odsetek (?:negacr: *[0-9]*[.,][0-9]+ +)?(odsetki od .+)$"
+)
+_PERIODIC_FEE_TITLE = re.compile(r"^pobranie opłat okresowych +(.+)$")
+_EXPRESS_FEE_TITLE = re.compile(
+    r"^opłaty i prowizje(?: +nowa bankowość mobilna| *[-–—]) +(przelew express elixir)$"
 )
 
 
@@ -40,12 +68,22 @@ class AliorDescriptionEvidence:
     """Comparison fields derived from a description kept unchanged by the caller."""
 
     kind: Literal[
-        "card", "blik_online", "blik_refund", "p2p", "domestic_transfer", "other"
+        "card",
+        "blik_online",
+        "blik_generic",
+        "blik_refund",
+        "blik_cashback",
+        "p2p",
+        "domestic_transfer",
+        "other",
     ]
     card_merchant: str | None = None
     payment_domain: str | None = None
     payment_reference: str | None = None
     counterparty_name: str | None = None
+    payment_reference_kind: Literal["bpid", "order", "refund", "cashback"] | None = None
+    operation_title: str | None = None
+    municipal_reference: str | None = None
 
 
 def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
@@ -68,18 +106,61 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
     if refund := _BLIK_REFUND_HEADER.match(title):
         reference = _BLIK_REFUND_REFERENCE.search(title[refund.end() :])
         return AliorDescriptionEvidence(
-            "blik_refund", payment_reference=reference[1] if reference else None
+            "blik_refund",
+            payment_reference=reference[1] if reference else None,
+            payment_reference_kind="refund" if reference else None,
+        )
+    if reference := _BLIK_REFUND_DETAILS.match(title):
+        return AliorDescriptionEvidence(
+            "blik_refund",
+            payment_reference=reference[1],
+            payment_reference_kind="refund",
+        )
+    if cashback := _BLIK_CASHBACK_HEADER.match(title):
+        reference = _BLIK_CASHBACK_REFERENCE.search(title[cashback.end() :])
+        return AliorDescriptionEvidence(
+            "blik_cashback",
+            payment_reference=reference[1] if reference else None,
+            payment_reference_kind="cashback" if reference else None,
+        )
+    if reference := _BLIK_CASHBACK_REFERENCE.match(title):
+        return AliorDescriptionEvidence(
+            "blik_cashback",
+            payment_reference=reference[1],
+            payment_reference_kind="cashback",
         )
 
     if p2p := _P2P_HEADER.match(title):
-        name = _counterparty_after_account(title[p2p.end() :], _P2P_COUNTERPARTY)
-        return AliorDescriptionEvidence("p2p", counterparty_name=name)
+        details = _details_after_account(title[p2p.end() :], _P2P_DETAILS)
+        if details:
+            return AliorDescriptionEvidence(
+                "p2p",
+                counterparty_name=details[1],
+                operation_title=details[2]
+                if details[2] not in _GENERIC_P2P_TITLES
+                else None,
+            )
+        return AliorDescriptionEvidence("p2p")
 
     if domestic_transfer := _DOMESTIC_TRANSFER_HEADER.match(title):
-        name = _counterparty_after_account(
+        details = _details_after_account(
             title[domestic_transfer.end() :], _DOMESTIC_TRANSFER_COUNTERPARTY
         )
-        return AliorDescriptionEvidence("domestic_transfer", counterparty_name=name)
+        return AliorDescriptionEvidence(
+            "domestic_transfer",
+            counterparty_name=details[1] if details else None,
+            operation_title=details[2] if details else None,
+        )
+
+    if _MUNICIPAL_HEADER.match(title) or _MUNICIPAL_REFERENCE.match(title):
+        reference = _MUNICIPAL_REFERENCE.search(title)
+        return AliorDescriptionEvidence(
+            "other", municipal_reference=reference[0] if reference else None
+        )
+    if interest := _INTEREST_TITLE.match(title):
+        return AliorDescriptionEvidence("other", operation_title=interest[1])
+    if fee := _PERIODIC_FEE_TITLE.match(title) or _EXPRESS_FEE_TITLE.match(title):
+        return AliorDescriptionEvidence("other", operation_title=fee[1])
 
     for header in _BLIK_HEADERS:
         if title == header or title.startswith((f"{header} ", f"{header};")):
@@ -93,15 +174,21 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
                 "blik_online",
                 payment_domain=domains.pop() if len(domains) == 1 else None,
                 payment_reference=(reference[1] or reference[2]) if reference else None,
+                payment_reference_kind=("bpid" if reference[1] else "order")
+                if reference
+                else None,
             )
+    if title in _GENERIC_BLIK_TITLES:
+        return AliorDescriptionEvidence("blik_generic")
     return AliorDescriptionEvidence("other")
 
 
-def _counterparty_after_account(details: str, pattern: re.Pattern[str]) -> str | None:
+def _details_after_account(
+    details: str, pattern: re.Pattern[str]
+) -> re.Match[str] | None:
     details = details.lstrip(" ;")
     account = _ACCOUNT_PREFIX.match(details)
-    counterparty = pattern.match(details[account.end() :]) if account else None
-    return counterparty[1] if counterparty else None
+    return pattern.match(details[account.end() :]) if account else None
 
 
 def has_matching_card_merchant(

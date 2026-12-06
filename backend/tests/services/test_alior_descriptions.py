@@ -50,6 +50,7 @@ def test_blik_domain_and_reference_are_separate_from_transaction_type():
         "blik_online",
         payment_domain="sinsay.com",
         payment_reference="xx0000000000xx#1234 56",
+        payment_reference_kind="order",
     )
     assert firefly == AliorDescriptionEvidence("blik_online")
 
@@ -59,7 +60,9 @@ def test_blik_keeps_a_labelled_reference_without_guessing_a_conflicting_domain()
         "BLIK – płatność w internecie 11 2222 3333 4444 5555 6666 7777 "
         "broker.example BPID:AB12##www.shop.example WEB_PURCHASE"
     )
-    assert evidence == AliorDescriptionEvidence("blik_online", payment_reference="ab12")
+    assert evidence == AliorDescriptionEvidence(
+        "blik_online", payment_reference="ab12", payment_reference_kind="bpid"
+    )
 
 
 def test_unrecognized_description_does_not_provide_evidence():
@@ -89,7 +92,7 @@ def test_blik_refund_extracts_payment_reference_without_treating_it_as_a_purchas
         "04,PL,Warszawa,Adres Testowy 142A WEB_RETURN"
     )
     assert evidence == AliorDescriptionEvidence(
-        "blik_refund", payment_reference="12345678901"
+        "blik_refund", payment_reference="12345678901", payment_reference_kind="refund"
     )
 
 
@@ -106,6 +109,7 @@ def test_domestic_transfer_extracts_name_until_the_banking_channel():
     assert evidence == AliorDescriptionEvidence(
         "domestic_transfer",
         counterparty_name="miasto testowe przedszkole nr 99 chatka testowa",
+        operation_title="jan testowy ul. przykładowa 1",
     )
 
 
