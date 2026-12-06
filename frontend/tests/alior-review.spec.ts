@@ -161,7 +161,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   ...matchingCurrency,
                   bank: [],
                   firefly: [{ id: 17, date: bank.booking_date, description: 'Extra operation' }],
-                  amount: bank.amount,
+                  amount: '-20.000000000000',
                   status: 'extra',
                   reason: 'no_candidate'
                 },
@@ -257,6 +257,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
   await expect(cards).toHaveCount(5);
   await expect(cards.filter({ hasText: /Missing operation.*PDF page 4/ })).toHaveCount(1);
+  const extra = cards.filter({ hasText: 'Extra operation' });
+  await expect(extra.getByText('-20.00 PLN', { exact: true })).toBeVisible();
   await expect(cards.filter({ hasText: /Possible extra in Firefly \(1\)/ })).toHaveCount(1);
 
   await page.getByRole('button', { name: 'Different date (1)' }).click();

@@ -1249,6 +1249,7 @@ export interface components {
         | (
             | 'card_merchant'
             | 'blik_reference'
+            | 'municipal_reference'
             | 'generic_blik'
             | 'counterparty_account'
             | 'counterparty_name'

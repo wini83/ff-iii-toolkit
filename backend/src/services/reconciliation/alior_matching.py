@@ -25,6 +25,7 @@ from services.reconciliation.matching import (
 Evidence = Literal[
     "card_merchant",
     "blik_reference",
+    "municipal_reference",
     "generic_blik",
     "counterparty_account",
     "counterparty_name",
@@ -48,12 +49,14 @@ Reason = (
 _STRONG = {
     "card_merchant",
     "blik_reference",
+    "municipal_reference",
     "counterparty_account",
     "exact_description",
 }
 _PURCHASE = {"blik_online", "blik_generic"}
 _TRANSFERS = {"p2p", "domestic_transfer"}
-_KNOWN_KINDS = _PURCHASE | _TRANSFERS | {"blik_refund", "card"}
+_BLIK_REFERENCED = _PURCHASE | {"blik_refund", "blik_cashback"}
+_KNOWN_KINDS = _BLIK_REFERENCED | _TRANSFERS | {"card"}
 
 
 class AliorFireflyOperation(BaseModel):
@@ -119,8 +122,20 @@ def _transfer_evidence(
         if (number := _polish_account(value))
     }
     bank_account = _polish_account(operation.counterparty_account)
-    if bank_account and numbers:
-        return "counterparty_account" if bank_account in numbers else None
+    title_match = imported.kind == "other" and bank.operation_title == normalize_title(
+        tx.description
+    )
+    # Alior may print a shared processing account for phone transfers. A
+    # different IBAN on a Firefly contact does not rule out that transaction.
+    if bank.kind == "p2p" and title_match:
+        return "exact_description"
+    if bank_account:
+        if bank_account in numbers:
+            return "counterparty_account"
+        if numbers and not (bank.kind == imported.kind == "p2p"):
+            return "insufficient_evidence" if title_match else None
+    if title_match:
+        return "exact_description"
     names = {
         imported.counterparty_name,
         normalize_title(counterparty.name) if counterparty else None,
@@ -151,7 +166,7 @@ def _evidence(
         if bank.card_merchant and firefly.card_merchant:
             return None
         return "insufficient_evidence"
-    if bank.kind in _PURCHASE or bank.kind == "blik_refund":
+    if bank.kind in _BLIK_REFERENCED:
         if (
             bank.payment_reference_kind
             and bank.payment_reference_kind == firefly.payment_reference_kind
@@ -164,8 +179,14 @@ def _evidence(
         return "generic_blik" if firefly.kind != "other" else "insufficient_evidence"
     if bank.kind in _TRANSFERS:
         return _transfer_evidence(operation, bank, firefly, tx, accounts_by_id)
+    if bank.municipal_reference and firefly.municipal_reference:
+        return (
+            "municipal_reference"
+            if bank.municipal_reference == firefly.municipal_reference
+            else None
+        )
     if firefly.kind == "other" and normalize_title(
-        operation.description
+        bank.operation_title or operation.description
     ) == normalize_title(tx.description):
         return "exact_description"
     return "insufficient_evidence"

@@ -109,6 +109,7 @@ def test_domestic_transfer_extracts_name_until_the_banking_channel():
     assert evidence == AliorDescriptionEvidence(
         "domestic_transfer",
         counterparty_name="miasto testowe przedszkole nr 99 chatka testowa",
+        operation_title="jan testowy ul. przykładowa 1",
     )
 
 

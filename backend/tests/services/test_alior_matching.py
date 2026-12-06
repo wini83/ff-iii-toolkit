@@ -213,10 +213,109 @@ def test_transfer_uses_counterparty_on_correct_side_and_name_is_secondary(
     (row,) = compare([bank], [tx], metadata)
     assert (row.status, row.reason) == ("confirmed", "counterparty_account")
     metadata[SHOP.id] = replace(metadata[SHOP.id], account_number=OTHER_NUMBER)
-    assert [row.status for row in compare([bank], [tx], metadata)] == [
-        "missing",
-        "extra",
-    ]
+    result = compare([bank], [tx], metadata)
+    if header == "PRZELEW P2P":
+        assert [(row.status, row.reason) for row in result] == [
+            ("review", "counterparty_name")
+        ]
+    else:
+        assert [row.status for row in result] == ["missing", "extra"]
+
+
+@pytest.mark.parametrize(
+    ("statement_title", "firefly_title", "reason"),
+    [
+        (
+            f"ZAKUP BILETU KOMUNIKACJI MIEJSKIEJ {ACCOUNT_NUMBER} Operator "
+            "Nowa Bankowość Mobilna AB000000000000000000001 Dobowy N st refa 1",
+            "AB000000000000000000001 Dobowy N strefa 1",
+            "municipal_reference",
+        ),
+        (
+            f"ZAKUP BILETU PARKINGOWEGO {ACCOUNT_NUMBER} Operator "
+            "Nowa Bankowość Mobilna AB000000000000000000002 Śród miejska",
+            "AB000000000000000000002 Śródmiejska",
+            "municipal_reference",
+        ),
+        (
+            f"SPŁATA KREDYTU {ACCOUNT_NUMBER} Jan Testowy Nowa Bankowość Mobilna Rata kredytu",
+            "Rata kredytu",
+            "exact_description",
+        ),
+        (
+            f"ZLECENIE STAŁE {ACCOUNT_NUMBER} Dostawca Nowa Bankowość Mobilna IDK: 10000",
+            "IDK: 10000",
+            "exact_description",
+        ),
+        (
+            f"BLIK - WYPŁATA PRZEZ TERMINAL {ACCOUNT_NUMBER} Sklep BLIK "
+            "12345678901;Płatność BLIK z Cashbac k;Obciążenie z dnia 2026-01-16",
+            "12345678901;Płatność BLIK z Cashback;Obciążenie z dnia 2026-01-16",
+            "blik_reference",
+        ),
+        (
+            f"BLIK - ZWROT PŁATNOŚCI {ACCOUNT_NUMBER} Sklep BLIK "
+            "12345678902;Płatność BLIK;Zwrot z d nia 2026-01-30",
+            "12345678902;Płatność BLIK;Zwrot z dnia 2026-01-30",
+            "blik_reference",
+        ),
+        (
+            "KAPITALIZACJA ODSETEK NEGACR:1.19892 Odsetki od limitu: 1.20 Odsetki od debetu: 0.00",
+            "Odsetki od limitu: 1.20 Odsetki od debetu: 0.00",
+            "exact_description",
+        ),
+    ],
+)
+def test_statement_metadata_does_not_hide_reference_or_title(
+    statement_title, firefly_title, reason
+):
+    (row,) = compare(
+        [operation(statement_title, counterparty=ACCOUNT_NUMBER)],
+        [transaction(description=firefly_title, amount=Decimal("18"))],
+    )
+    assert (row.status, row.reason) == ("confirmed", reason)
+
+
+def test_different_municipal_reference_does_not_match():
+    rows = compare(
+        [operation("ZAKUP BILETU PARKINGOWEGO AB000000000000000000001")],
+        [transaction(description="AB000000000000000000002", amount=Decimal("18"))],
+    )
+    assert [row.status for row in rows] == ["missing", "extra"]
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [("Przelew na telefon BLIK", "review"), ("Składka testowa", "confirmed")],
+)
+def test_p2p_description_can_match_with_a_different_firefly_account_number(
+    title, expected
+):
+    bank = operation(
+        f"PRZELEW P2P {ACCOUNT_NUMBER} Jan Testowy BLIK {title}",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = transaction(
+        description=title,
+        amount=Decimal("18"),
+        destination_account=replace(SHOP, iban=OTHER_NUMBER),
+    )
+    (row,) = compare([bank], [tx])
+    assert row.status == expected
+
+
+def test_standing_order_to_own_account_matches_via_counterparty_number():
+    bank = operation(
+        f"ZLECENIE STAŁE {ACCOUNT_NUMBER} Przelew własny Nowa Bankowość Mobilna Przelew własny",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = transaction(
+        description="Przelew własny",
+        amount=Decimal("18"),
+        destination_account=replace(SHOP, iban=ACCOUNT_NUMBER),
+    )
+    (row,) = compare([bank], [tx])
+    assert (row.status, row.reason) == ("confirmed", "counterparty_account")
 
 
 def test_generic_domestic_transfer_title_alone_cannot_confirm_a_pair():

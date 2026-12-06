@@ -29,6 +29,7 @@
   const reasons: Record<api.OperationResult['reason'], string> = {
     card_merchant: 'Same card merchant',
     blik_reference: 'Same BLIK reference type and value',
+    municipal_reference: 'Same ticket or parking reference',
     generic_blik: 'Same BLIK type, booking date and amount',
     counterparty_account: 'Same counterparty account number',
     counterparty_name: 'Same counterparty name',
@@ -63,6 +64,10 @@
 
   const items = (count: number, singular: string, plural = `${singular}s`) =>
     `${count} ${count === 1 ? singular : plural}`;
+
+  function displayAmount(amount: string) {
+    return amount.replace(/(\.\d{2,}?)0+$/, '$1');
+  }
 
   function transactionLink(base: string | null | undefined, id: number) {
     if (!base) return;
@@ -516,7 +521,10 @@
             {@const kind = category(row)}
             <article class="rounded-box border-base-300 bg-base-100 min-w-0 space-y-3 border p-4">
               <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <span class="font-semibold tabular-nums">{row.amount} {row.currency}</span>
+                <span class="font-semibold tabular-nums">
+                  {displayAmount(row.amount)}
+                  {row.currency}
+                </span>
                 <h4 class="font-medium">
                   {kind === 'unknown_counterparty'
                     ? 'Check counterparty account'
@@ -586,7 +594,9 @@
                 {/if}
                 {#if row.bank.length > 1 || row.firefly.length > 1}
                   <p>
-                    {row.bank.length} Alior · {row.firefly.length} Firefly · {row.amount}
+                    {row.bank.length} Alior · {row.firefly.length} Firefly · {displayAmount(
+                      row.amount
+                    )}
                     {row.currency} each
                   </p>
                 {/if}
