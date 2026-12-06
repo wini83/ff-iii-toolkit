@@ -57,6 +57,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   const closing = { amount: '65.00', date: '2026-09-30', currency: 'PLN' };
   const opening = { amount: '100.00', date: '2026-08-29', currency: 'PLN' };
   let uploads = 0;
+  let clearRequests = 0;
+  let previewLimitReached = false;
   let expired = false;
   let balancesMatch = false;
   let augustReads = 0;
@@ -82,7 +84,18 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
       if (path === root && route.request().method() === 'POST') {
         uploads += 1;
         expect(route.request().postData()).toContain('synthetic.pdf');
+        if (previewLimitReached) {
+          return route.fulfill({
+            status: 429,
+            json: { detail: 'Too many active statement previews.' }
+          });
+        }
         return route.fulfill({ status: 201, json: statement });
+      }
+      if (path === root && route.request().method() === 'DELETE') {
+        clearRequests += 1;
+        previewLimitReached = false;
+        return route.fulfill({ json: { removed: 5 } });
       }
       if (path === `${root}/${id}`)
         return expired
@@ -434,6 +447,30 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
   expect(uploads).toBe(1);
+
+  previewLimitReached = true;
+  await uploadInput.setInputFiles({
+    name: 'synthetic.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4')
+  });
+  const reviewStatement = page.getByRole('button', { name: 'Review statement' });
+  await reviewStatement.click();
+  await expect(page.getByRole('alert')).toHaveText('Too many active statement previews.');
+  const clearPreviews = page.getByRole('button', { name: 'Clear my previews' });
+  const clearDialog = page.getByRole('dialog', { name: 'Clear your statement previews?' });
+  await clearPreviews.click();
+  await clearDialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(clearRequests).toBe(0);
+  await clearPreviews.click();
+  await clearDialog.getByRole('button', { name: 'Clear previews' }).click();
+  await expect(page.getByText('Cleared 5 statement previews.')).toBeVisible();
+  await expect(page).toHaveURL(/\/tx\/statement-review$/);
+  await expect(page.getByRole('heading', { name: 'Operations' })).toHaveCount(0);
+  expect(clearRequests).toBe(1);
+  await reviewStatement.click();
+  await expect(page).toHaveURL(new RegExp(`preview_id=${id}`));
+  expect(uploads).toBe(3);
 
   expired = true;
   await page.reload();

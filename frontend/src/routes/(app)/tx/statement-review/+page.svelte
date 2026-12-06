@@ -91,12 +91,15 @@
   }
 
   let fileInput: HTMLInputElement;
+  let clearDialog: HTMLDialogElement;
   let files = $state<FileList>();
   let statement = $state<api.StatementPreview | null>(null);
   let review = $state<api.AliorReview | null>(null);
   let account = $state<number | undefined>();
   let busy = $state(true);
+  let clearing = $state(false);
   let error = $state('');
+  let notice = $state('');
   let unavailable = $state(false);
   let now = $state(Date.now());
   let filter = $state<Filter>('attention');
@@ -141,10 +144,14 @@
     page = 1;
   }
 
-  function setUrl(previewId: string, accountId?: number) {
-    const params = new URLSearchParams({ preview_id: previewId });
+  function setUrl(previewId?: string, accountId?: number) {
+    const params = new URLSearchParams();
+    if (previewId !== undefined) params.set('preview_id', previewId);
     if (accountId !== undefined) params.set('account_id', String(accountId));
-    return goto(resolve(`tx/statement-review?${params}`), { shallow: true, replace: true });
+    const url = params.size
+      ? resolve(`tx/statement-review?${params}`)
+      : resolve('tx/statement-review');
+    return goto(url, { shallow: true, replace: true });
   }
 
   function report(cause: unknown) {
@@ -203,6 +210,7 @@
     event.preventDefault();
     const file = files?.[0];
     if (!file || busy) return;
+    notice = '';
     if (!file.name.toLowerCase().endsWith('.pdf') || file.size > 2 * 1024 * 1024) {
       error = 'Choose a PDF no larger than 2 MiB.';
       return;
@@ -222,6 +230,31 @@
     } catch (cause) {
       report(cause);
     } finally {
+      busy = false;
+    }
+  }
+
+  async function clearPreviews() {
+    if (busy) return;
+    clearDialog.close();
+    busy = true;
+    clearing = true;
+    error = '';
+    notice = '';
+    try {
+      const removed = await api.clearStatementPreviews();
+      statement = null;
+      account = undefined;
+      unavailable = false;
+      resetResults();
+      await setUrl();
+      notice = removed
+        ? `Cleared ${items(removed, 'statement preview')}.`
+        : 'No active statement previews to clear.';
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Cannot clear statement previews';
+    } finally {
+      clearing = false;
       busy = false;
     }
   }
@@ -287,9 +320,37 @@
       />
     </label>
     <button class="btn btn-primary" disabled={busy || !files?.length}>Review statement</button>
-    {#if busy}<span class="self-center text-sm" role="status">Loading statement review…</span>{/if}
+    <button
+      type="button"
+      class="btn btn-ghost"
+      disabled={busy}
+      onclick={() => clearDialog.showModal()}
+    >
+      Clear my previews
+    </button>
+    {#if busy}
+      <span class="self-center text-sm" role="status">
+        {clearing ? 'Clearing statement previews…' : 'Loading statement review…'}
+      </span>
+    {/if}
   </form>
 
+  <dialog class="modal" bind:this={clearDialog} aria-labelledby="clear-previews-title">
+    <div class="modal-box">
+      <h3 id="clear-previews-title" class="text-lg font-semibold">
+        Clear your statement previews?
+      </h3>
+      <p class="mt-2 text-sm">
+        This clears all your saved Alior previews. Upload the PDF again to reopen a cleared report.
+      </p>
+      <form method="dialog" class="modal-action">
+        <button class="btn btn-ghost">Cancel</button>
+        <button class="btn btn-error" type="button" onclick={clearPreviews}>Clear previews</button>
+      </form>
+    </div>
+  </dialog>
+
+  {#if notice}<p class="text-sm" role="status">{notice}</p>{/if}
   {#if error}<p class="alert alert-error" role="alert">{error}</p>{/if}
   {#if expired}<p class="alert alert-warning" role="alert">
       Preview expired or unavailable. Upload the PDF again.

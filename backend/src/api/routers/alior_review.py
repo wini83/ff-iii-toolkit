@@ -77,6 +77,10 @@ class StatementPreview(BaseModel):
     operations: tuple[AliorOperation, ...]
 
 
+class ClearStatementPreviewsResult(BaseModel):
+    removed: int
+
+
 def preview_response(entry: AliorPreview) -> StatementPreview:
     statement = entry.statement
     return StatementPreview(
@@ -145,6 +149,13 @@ async def upload_statement(
             429, "Too many active statement previews. Retry after a preview expires."
         ) from None
     return preview_response(entry)
+
+
+@router.delete("/previews")
+async def clear_statement_previews(
+    user: User, store: Store
+) -> ClearStatementPreviewsResult:
+    return ClearStatementPreviewsResult(removed=await store.remove_owned(user))
 
 
 @router.get("/previews/{preview_id}")

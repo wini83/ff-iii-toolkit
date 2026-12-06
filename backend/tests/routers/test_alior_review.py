@@ -480,22 +480,25 @@ def test_redis_shares_previews_and_expires_without_extending_ttl():
     asyncio.run(exercise())
 
 
-def test_redis_retains_existing_aliors_when_owner_limit_is_reached():
+def test_redis_owner_can_clear_statement_previews_and_upload_again():
     url = os.getenv("TEST_REDIS_URL")
     if not url:
         pytest.skip("Set TEST_REDIS_URL to exercise Redis preview limits")
 
     async def exercise():
         owner = uuid4()
+        other_owner = uuid4()
         namespace = f"ff-iii-toolkit:{{test-alior-{uuid4()}}}"
         statement = parse_pdf(statement_pdf())
         async with redis_connection(SecretStr(url)) as redis:
             assert redis is not None
             store = RedisAliorPreviewStore(redis, namespace=namespace)
-            entries = []
             try:
-                for _ in range(MAX_PREVIEWS_PER_USER):
-                    entries.append(await store.create(owner, statement))
+                entries = [
+                    await store.create(owner, statement)
+                    for _ in range(MAX_PREVIEWS_PER_USER)
+                ]
+                other_preview = await store.create(other_owner, statement)
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=application(store)),
                     base_url="http://test",
@@ -503,8 +506,19 @@ def test_redis_retains_existing_aliors_when_owner_limit_is_reached():
                 ) as api:
                     assert (await upload(api)).status_code == 429
                     assert (await api.get(f"{ROOT}/{entries[0].id}")).status_code == 200
+                    cleared = await api.delete(ROOT)
+                    assert cleared.status_code == 200
+                    assert cleared.headers["cache-control"] == "no-store"
+                    assert cleared.json() == {"removed": MAX_PREVIEWS_PER_USER}
+                    assert (await api.delete(ROOT)).json() == {"removed": 0}
+                    assert (await api.get(f"{ROOT}/{entries[0].id}")).status_code == 404
+                    assert (
+                        await store.get(other_preview.id, other_owner)
+                    ) == other_preview
+                    assert await redis.zcard(store.index) == 1
+                    assert (await upload(api)).status_code == 201
             finally:
-                for entry in entries:
-                    await store.remove(entry.id, owner)
+                await store.remove_owned(owner)
+                await store.remove_owned(other_owner)
 
     asyncio.run(exercise())
