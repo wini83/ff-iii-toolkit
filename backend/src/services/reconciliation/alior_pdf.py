@@ -22,8 +22,10 @@ _PAGE_NUMBER = r"^Strona ([1-9][0-9]*) z ([1-9][0-9]*)$"
 _STATEMENT_NUMBER = r"^Nr wyciągu: *([^\s]+)$"
 _STATEMENT_TITLE = "Wyciąg z rachunku bankowego"
 _OPERATIONS_HEADER = "DATA KSIĘGOWANIA OPIS KWOTA SALDO"
+_NOTICES_TITLE = "Komunikaty"
 _APPENDIX_TITLE = "Zestawienie opłat"
 _APPENDIX_CONTINUATION = "Szczegółowe zestawienie zapłaconych opłat za rachunek"
+_APPENDIX_NO_FEES = "Brak opłat i naliczonych odsetek w okresie rozliczeniowym"
 
 # Coordinates in PDF points for the Alior A4 statement. The row rules span
 # the table, but its four columns have no internal vertical rules.
@@ -68,7 +70,8 @@ def parse_pdf(
 
     Booking dates must be within the statement period. Operation dates can
     precede it. All statement pages must carry the same statement number.
-    Optional fee-summary appendix pages carry separate numbering.
+    The last statement page may contain only notices. Optional fee-summary
+    appendix pages carry separate numbering.
     Descriptions include the original detail lines, including any names,
     merchant text, payment references and account evidence printed by Alior.
     """
@@ -91,6 +94,7 @@ def parse_pdf(
 
         first = _page_text(pages[0])
         first_frame = _table_frame(pages[0], 1)
+        assert first_frame is not None
         header = _statement_header(pages[0], first_frame[0])
         date_from, date_to = _statement_period(header, 1)
         statement_pages = _numbering(header, 1)[1]
@@ -125,10 +129,22 @@ def parse_pdf(
                         page_text, number, number - statement_pages, appendix_pages
                     )
                     continue
-                frame = first_frame if number == 1 else _table_frame(page, number)
-                page_header = (
-                    header if number == 1 else _statement_header(page, frame[0])
-                )
+                if number == 1:
+                    frame, page_header = first_frame, header
+                else:
+                    notices_header = (
+                        _notices_header(page_text)
+                        if number == statement_pages
+                        else None
+                    )
+                    frame = _table_frame(
+                        page, number, allow_missing=notices_header is not None
+                    )
+                    if frame is None:
+                        assert notices_header is not None
+                        page_header = notices_header
+                    else:
+                        page_header = _statement_header(page, frame[0])
                 if (
                     _STATEMENT_TITLE not in page_header.splitlines()
                     or _numbering(page_header, number) != (number, statement_pages)
@@ -142,6 +158,8 @@ def parse_pdf(
                     and _statement_number(page_header, number) != statement_number
                 ):
                     raise AliorPdfParseError(number, "statement number differs")
+                if frame is None:
+                    continue
                 for operation in _page_operations(page, page_text, number, frame):
                     if not date_from <= operation.booking_date <= date_to:
                         raise AliorPdfParseError(
@@ -203,6 +221,18 @@ def _statement_header(page: Page, table_top: float) -> str:
     return _page_text(page.within_bbox((x0, top, x1, table_top)))
 
 
+def _notices_header(text: str) -> str | None:
+    marker = re.search(rf"^{_NOTICES_TITLE}$", text, re.MULTILINE)
+    if marker is None:
+        return None
+    header = text[: marker.start()]
+    if _OPERATIONS_HEADER not in header.splitlines() and not re.search(
+        rf"^{_DATE}(?= |$)", header, re.MULTILINE
+    ):
+        return header
+    return None
+
+
 def _statement_number(header: str, page: int) -> str:
     return _required(_STATEMENT_NUMBER, header, page, "statement number")[1]
 
@@ -228,8 +258,10 @@ def _numbering(text: str, page: int) -> tuple[int, int]:
 
 
 def _validate_appendix(text: str, page: int, index: int, total: int) -> None:
-    title = _APPENDIX_TITLE if index == 1 else _APPENDIX_CONTINUATION
-    if title not in text.splitlines() or _numbering(text, page) != (index, total):
+    titles = {_APPENDIX_TITLE} if index == 1 else {_APPENDIX_CONTINUATION}
+    if index == total == 2:
+        titles.add(_APPENDIX_NO_FEES)
+    if titles.isdisjoint(text.splitlines()) or _numbering(text, page) != (index, total):
         raise AliorPdfParseError(page, "unexpected page after the statement")
 
 
@@ -254,7 +286,9 @@ def _money(value: str) -> Decimal:
     return parse_amount(value.replace("−", "-"))
 
 
-def _table_frame(page: Page, number: int) -> tuple[float, float]:
+def _table_frame(
+    page: Page, number: int, *, allow_missing: bool = False
+) -> tuple[float, float] | None:
     try:
         lines = page.lines
     except Exception:
@@ -272,6 +306,8 @@ def _table_frame(page: Page, number: int) -> tuple[float, float]:
         for line in lines
         if abs(line["x0"] - _RIGHT) <= 1 and line["width"] == 0 and line["height"] > 0
     ]
+    if allow_missing and not left and not right:
+        return None
     if (
         len(left) != 1
         or len(right) != 1

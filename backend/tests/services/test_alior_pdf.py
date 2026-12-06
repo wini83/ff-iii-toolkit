@@ -216,6 +216,57 @@ def test_reports_missing_statement_page(statement_pages):
         parse_pdf(_pdf(statement_pages[:1]))
 
 
+@pytest.mark.parametrize(
+    ("extra_command", "error"),
+    [
+        (None, None),
+        (_text(71, 712, "2026.09.30"), "missing or invalid operations table frame"),
+        ("70.5 709 m 70.5 145 l S", "missing or invalid operations table frame"),
+    ],
+)
+def test_last_statement_page_may_contain_only_notices(
+    statement_pages, extra_command, error
+):
+    for index in (1, 2):
+        statement_pages[index - 1] = [
+            line.replace(f"Strona {index} z 2", f"Strona {index} z 3")
+            for line in statement_pages[index - 1]
+        ]
+    notices = [
+        _text(70, 810, "Nr wyciągu: 10"),
+        _text(70, 795, "Wyciąg za okres: 2026.09.01 - 2026.09.30"),
+        _text(70, 775, "Strona 3 z 3"),
+        _text(70, 760, "Wyciąg z rachunku bankowego"),
+        _text(74, 680, "Komunikaty"),
+        _text(70, 625, "Informacja dla klienta"),
+    ]
+    if extra_command is not None:
+        notices.append(extra_command)
+    statement_pages.insert(2, notices)
+
+    if error is not None:
+        with pytest.raises(AliorPdfParseError, match=f"Page 3: {error}"):
+            parse_pdf(_pdf(statement_pages))
+    else:
+        statement = parse_pdf(_pdf(statement_pages))
+        assert [operation.page for operation in statement.operations] == [1, 1, 2]
+        assert statement.closing_balance == Decimal("1047.66")
+
+
+@pytest.mark.parametrize("appendix_number", [2, 1])
+def test_fee_appendix_can_report_no_fees(statement_pages, appendix_number):
+    statement_pages[-1] = [
+        _text(101, 781, "Brak opłat i naliczonych odsetek w okresie rozliczeniowym"),
+        _text(61, 744, "Informacje dodatkowe"),
+        _text(480, 50, f"Strona {appendix_number} z 2"),
+    ]
+    if appendix_number == 1:
+        with pytest.raises(AliorPdfParseError, match="Page 4: unexpected page"):
+            parse_pdf(_pdf(statement_pages))
+    else:
+        assert len(parse_pdf(_pdf(statement_pages)).operations) == 3
+
+
 def test_accepts_empty_period_with_equal_balances():
     statement = parse_pdf(_pdf([_statement_page(1, 1, [], closing="1 000,00")]))
     assert statement.operations == ()
