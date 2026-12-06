@@ -39,6 +39,7 @@
     generic_blik: 'Same BLIK type, booking date and amount',
     counterparty_account: 'Same counterparty account number',
     counterparty_name: 'Same counterparty name',
+    transfer_reference: 'Same transfer reference',
     unknown_counterparty: 'Firefly has a placeholder account for this counterparty',
     exact_description: 'Same description',
     insufficient_evidence:
@@ -536,6 +537,10 @@
           {#each filtered.slice((page - 1) * pageSize, page * pageSize) as row (row)}
             {@const kind = category(row)}
             {@const bankHasAccount = row.bank.some((operation) => operation.counterparty_account)}
+            {@const possibleDuplicate =
+              row.status === 'count_mismatch' &&
+              row.reason === 'transfer_reference' &&
+              row.firefly.length > row.bank.length}
             <article class="rounded-box border-base-300 bg-base-100 min-w-0 space-y-3 border p-4">
               <header class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span class="font-semibold tabular-nums">
@@ -543,11 +548,10 @@
                   {row.currency}
                 </span>
                 <h4 class="font-medium">
-                  {kind === 'unknown_counterparty'
-                    ? 'Check counterparty account'
-                    : kind === 'date_difference'
-                      ? 'Different booking date'
-                      : labels[row.status]}
+                  {#if possibleDuplicate}Possible duplicate in Firefly
+                  {:else if kind === 'unknown_counterparty'}Check counterparty account
+                  {:else if kind === 'date_difference'}Different booking date
+                  {:else}{labels[row.status]}{/if}
                 </h4>
               </header>
 
@@ -638,7 +642,7 @@
                     {row.currency} each
                   </p>
                 {/if}
-                {#if row.status === 'count_mismatch'}
+                {#if row.status === 'count_mismatch' && !possibleDuplicate}
                   <p class="font-medium">
                     {#if row.firefly.length > row.bank.length}
                       Possible extra in Firefly ({row.firefly.length - row.bank.length})

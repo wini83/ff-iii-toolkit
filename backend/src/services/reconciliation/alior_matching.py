@@ -35,6 +35,7 @@ Evidence = Literal[
     "generic_blik",
     "counterparty_account",
     "counterparty_name",
+    "transfer_reference",
     "unknown_counterparty",
     "exact_description",
     "insufficient_evidence",
@@ -57,6 +58,7 @@ _STRONG = {
     "blik_reference",
     "municipal_reference",
     "counterparty_account",
+    "transfer_reference",
     "exact_description",
 }
 _PURCHASE = {"blik_online", "blik_generic"}
@@ -154,6 +156,11 @@ def _transfer_evidence(
         return "unknown_counterparty"
     numbers = _counterparty_numbers(counterparty, account)
     bank_account = _polish_account(operation.counterparty_account)
+    reference_match = False
+    if bank.transfer_reference and imported.transfer_reference:
+        if bank.transfer_reference != imported.transfer_reference:
+            return None
+        reference_match = True
     title_match = (
         imported.kind == "other"
         and bank.operation_title is not None
@@ -165,11 +172,17 @@ def _transfer_evidence(
     # different IBAN on a Firefly contact does not rule out that transaction.
     if bank.kind == "p2p" and title_match:
         return "exact_description"
-    if bank_account:
-        if bank_account in numbers:
-            return "counterparty_account"
-        if numbers and not (bank.kind == imported.kind == "p2p"):
-            return "insufficient_evidence" if title_match else None
+    if (
+        bank_account
+        and numbers
+        and bank_account not in numbers
+        and not (bank.kind == imported.kind == "p2p")
+    ):
+        return "insufficient_evidence" if title_match or reference_match else None
+    if reference_match:
+        return "transfer_reference"
+    if bank_account in numbers:
+        return "counterparty_account"
     if title_match:
         return "exact_description"
     names = {
