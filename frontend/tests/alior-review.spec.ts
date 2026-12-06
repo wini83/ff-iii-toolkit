@@ -1,0 +1,481 @@
+import { expect, test } from '@playwright/test';
+
+test('confirms an ambiguous account, restores the comparison and asks for a new PDF on expiry', async ({
+  page
+}) => {
+  const token = `e30.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.test`;
+  await page
+    .context()
+    .addCookies([{ name: 'access_token', value: token, url: 'http://127.0.0.1:4173' }]);
+
+  const root = '/api/reconciliation/alior/previews';
+  const id = 'a67ffaa6-ec36-4839-9e45-41913e0461b0';
+  const bank = {
+    booking_date: '2026-09-11',
+    amount: '-20.00',
+    page: 4,
+    running_balance: '80.00',
+    description: 'Missing operation'
+  };
+  const card = {
+    ...bank,
+    page: 5,
+    running_balance: '70.00',
+    amount: '-10.00',
+    description: 'TRANSAKCJA KARTĄ DEBETOWĄ Example shop Poznan POL'
+  };
+  const transfer = {
+    ...bank,
+    page: 5,
+    running_balance: '65.00',
+    amount: '-5.00',
+    description: 'ZLECENIE STAŁE Example transfer'
+  };
+  const statement = {
+    id,
+    expires_at: new Date(Date.now() + 1800_000).toISOString(),
+    account: '11111111111111111111111111',
+    currency: 'PLN',
+    date_from: '2026-08-30',
+    date_to: '2026-09-30',
+    opening_balance: '100.00',
+    closing_balance: '65.00',
+    operations: [bank, card, transfer]
+  };
+  const importedCard = {
+    id: 18,
+    date: card.booking_date,
+    description: 'Transakcja kartą debetową, Example shop'
+  };
+  const repeated = { ...card, description: 'Repeated merchant' };
+  const importedRepeat = { ...importedCard, description: 'Firefly repeat' };
+  const matchingCurrency = { currency: 'PLN', date_differences: [] };
+  const accounts = [
+    { id: 8, name: 'First Firefly account' },
+    { id: 9, name: 'Second Firefly account' }
+  ];
+  const closing = { amount: '65.00', date: '2026-09-30', currency: 'PLN' };
+  const opening = { amount: '100.00', date: '2026-08-29', currency: 'PLN' };
+  let uploads = 0;
+  let clearRequests = 0;
+  let previewLimitReached = false;
+  let expired = false;
+  let balancesMatch = false;
+  let augustReads = 0;
+  let septemberReads = 0;
+  let comparisons = 0;
+  let releaseRetry = () => {};
+  const retryResponse = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+
+  await page.route(
+    (url) => url.pathname.startsWith('/api/'),
+    async (route) => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      if (path === '/api/auth/refresh') return route.fulfill({ json: { access_token: token } });
+      if (path.endsWith('/me'))
+        return route.fulfill({
+          json: { id: 'tester', username: 'tester', is_active: true, is_superuser: false }
+        });
+      if (path.endsWith('/vault/status'))
+        return route.fulfill({ json: { configured: true, unlocked: true, expires_at: null } });
+      if (path === root && route.request().method() === 'POST') {
+        uploads += 1;
+        expect(route.request().postData()).toContain('synthetic.pdf');
+        if (previewLimitReached) {
+          return route.fulfill({
+            status: 429,
+            json: { detail: 'Too many active statement previews.' }
+          });
+        }
+        return route.fulfill({ status: 201, json: statement });
+      }
+      if (path === root && route.request().method() === 'DELETE') {
+        clearRequests += 1;
+        previewLimitReached = false;
+        return route.fulfill({ json: { removed: 5 } });
+      }
+      if (path === `${root}/${id}`)
+        return expired
+          ? route.fulfill({ status: 404, json: { detail: 'Preview expired or unavailable.' } })
+          : route.fulfill({ json: statement });
+      if (path === `${root}/${id}/daily-balances`) {
+        expect(url.searchParams.get('account_id')).toBe('9');
+        const month = url.searchParams.get('month');
+        expect(['2026-08-01', '2026-09-01']).toContain(month);
+        if (month === '2026-08-01' && ++augustReads === 1) {
+          return route.fulfill({
+            status: 504,
+            json: { detail: 'Timed out checking the Firefly account.' }
+          });
+        }
+        const complete = month === '2026-09-01' && ++septemberReads > 1;
+        if (complete) await retryResponse;
+        return route.fulfill({
+          json: {
+            currency: 'PLN',
+            days:
+              month === '2026-08-01'
+                ? [{ day: '2026-08-30', bank: '100.00', firefly: null, difference: null }]
+                : [
+                    { day: '2026-09-01', bank: '80.00', firefly: '79.99', difference: '0.01' },
+                    {
+                      day: '2026-09-02',
+                      bank: '80.00',
+                      firefly: complete ? '80.00' : null,
+                      difference: complete ? '0.00' : null
+                    },
+                    { day: '2026-09-03', bank: '80.00', firefly: '80.02', difference: '-0.02' },
+                    { day: '2026-09-04', bank: '80.00', firefly: '80.00', difference: '0.00' }
+                  ]
+          }
+        });
+      }
+      if (path === `${root}/${id}/comparison`) {
+        comparisons += 1;
+        expect(route.request().method()).toBe('GET');
+        if (!url.searchParams.has('account_id')) return route.fulfill({ json: { accounts } });
+        expect(url.searchParams.get('account_id')).toBe('9');
+        return route.fulfill({
+          json: {
+            accounts,
+            account: accounts[1],
+            firefly_url: 'https://firefly.example/ledger/',
+            balances: [
+              {
+                kind: 'opening',
+                bank: opening,
+                firefly: balancesMatch ? opening : { ...opening, amount: '79.99' },
+                issues: balancesMatch ? [] : ['amount_mismatch'],
+                difference: balancesMatch ? '0.00' : '20.01'
+              },
+              {
+                kind: 'closing',
+                bank: closing,
+                firefly: balancesMatch ? closing : { ...closing, amount: '65.02' },
+                issues: balancesMatch ? [] : ['amount_mismatch'],
+                difference: balancesMatch ? '0.00' : '-0.02'
+              }
+            ],
+            balance_movement: {
+              bank: '-35.00',
+              firefly: '-14.97',
+              currency: 'PLN',
+              difference: '-20.03'
+            },
+            comparison: {
+              rows: [
+                {
+                  ...matchingCurrency,
+                  bank: [bank],
+                  firefly: [],
+                  amount: bank.amount,
+                  status: 'missing',
+                  reason: 'no_candidate'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [card],
+                  firefly: [importedCard],
+                  amount: card.amount,
+                  status: 'confirmed',
+                  reason: 'card_merchant'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [transfer],
+                  firefly: [
+                    {
+                      id: 19,
+                      date: '2026-10-01',
+                      description: 'Example transfer in Firefly',
+                      type: 'transfer',
+                      counterparty_name: 'Example recipient',
+                      counterparty_account_suffixes: ['1234'],
+                      notes: 'Invoice reference 17'
+                    }
+                  ],
+                  amount: transfer.amount,
+                  status: 'review',
+                  reason: 'date_difference',
+                  date_differences: [
+                    { bank: transfer.booking_date, firefly: '2026-10-01', days: 20 }
+                  ]
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [
+                    {
+                      ...transfer,
+                      description: 'Invoice payment',
+                      counterparty_account: '11111111111111111111114321'
+                    }
+                  ],
+                  firefly: [{ id: 27, date: transfer.booking_date, description: 'Invoice' }],
+                  amount: transfer.amount,
+                  status: 'review',
+                  reason: 'unknown_counterparty'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [],
+                  firefly: [{ id: 17, date: bank.booking_date, description: 'Extra operation' }],
+                  amount: '-20.000000000000',
+                  status: 'extra',
+                  reason: 'no_candidate'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [repeated, repeated],
+                  firefly: [
+                    { ...importedRepeat, id: 20 },
+                    { ...importedRepeat, id: 21 }
+                  ],
+                  amount: repeated.amount,
+                  status: 'balanced_group',
+                  reason: 'card_merchant'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [repeated, repeated],
+                  firefly: [
+                    { ...importedRepeat, id: 24 },
+                    { ...importedRepeat, id: 25 }
+                  ],
+                  amount: repeated.amount,
+                  status: 'balanced_group',
+                  reason: 'generic_blik'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [repeated],
+                  firefly: [{ ...importedRepeat, id: 26 }],
+                  amount: repeated.amount,
+                  status: 'balanced_group',
+                  reason: 'generic_blik'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [repeated],
+                  firefly: [
+                    { ...importedRepeat, id: 22 },
+                    { ...importedRepeat, id: 23 }
+                  ],
+                  amount: repeated.amount,
+                  status: 'count_mismatch',
+                  reason: 'card_merchant'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [{ ...transfer, description: 'PRZELEW KRAJOWY OBATEST0000000001' }],
+                  firefly: [
+                    { id: 28, date: transfer.booking_date, description: 'OBATEST0000000001' },
+                    {
+                      id: 29,
+                      date: transfer.booking_date,
+                      description: 'OBA topup from Jane Doe OBATEST0000000001'
+                    }
+                  ],
+                  amount: transfer.amount,
+                  status: 'count_mismatch',
+                  reason: 'transfer_reference'
+                }
+              ],
+              skipped_multipart: 0,
+              skipped_invalid: 0,
+              excluded_foreign_transfers: 0
+            }
+          }
+        });
+      }
+      return route.fulfill({ json: {} });
+    }
+  );
+
+  await page.goto('/tx/statement-review');
+  const uploadInput = page.getByLabel('Alior statement PDF');
+  await expect(uploadInput).toBeEnabled();
+  await uploadInput.setInputFiles({
+    name: 'synthetic.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4')
+  });
+  await page.getByRole('button', { name: 'Review statement' }).click();
+  await expect(page.getByRole('button', { name: 'Confirm account' })).toBeDisabled();
+  await page.getByLabel('Firefly account', { exact: true }).selectOption('9');
+  await page.getByRole('button', { name: 'Confirm account' }).click();
+  await expect(page).toHaveURL(new RegExp(`preview_id=${id}&account_id=9`));
+  await expect(page.getByRole('heading', { name: 'Second Firefly account' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', {
+      name: 'Balances differ · 5 transaction exceptions · 1 uncertain counterparty'
+    })
+  ).toBeVisible();
+  await expect(page.getByText('Opening balance difference', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('+20.01 PLN', { exact: true }).filter({ visible: true })
+  ).toBeVisible();
+  const dailyChart = page.getByRole('region', { name: 'Daily closing balances' });
+  const balancesChart = dailyChart.getByRole('img', {
+    name: 'Alior and Firefly daily closing balances'
+  });
+  const differenceChart = dailyChart.getByRole('img', {
+    name: 'Daily balance difference between Alior and Firefly'
+  });
+  const retryBalances = dailyChart.getByRole('button', { name: 'Retry daily balances' });
+  await expect(dailyChart.getByText('Timed out checking the Firefly account.')).toBeVisible();
+  await retryBalances.click();
+  await expect(balancesChart).toBeVisible();
+  await expect(differenceChart).toHaveCount(0);
+  await expect(dailyChart.getByText('August 2026')).toBeVisible();
+  await dailyChart.getByRole('button', { name: 'Next month' }).click();
+  await expect(dailyChart.getByText('September 2026')).toBeVisible();
+  await expect(differenceChart).toBeVisible();
+  const canvases = dailyChart.locator('canvas');
+  await expect
+    .poll(() =>
+      canvases.evaluateAll(
+        (elements: HTMLCanvasElement[]) =>
+          elements.filter((element) => {
+            const pixels = element
+              .getContext('2d')
+              ?.getImageData(0, 0, element.width, element.height).data;
+            return pixels?.some((value, index) => index % 4 === 3 && value > 0);
+          }).length
+      )
+    )
+    .toBe(2);
+  await expect(dailyChart.getByText('Firefly balance unavailable for 1 of 4 days.')).toBeVisible();
+  await dailyChart.getByText('Daily balance values').click();
+  await expect(
+    dailyChart.getByRole('row', { name: /2026-09-01.*79[.,]99.*\+0[.,]01/ })
+  ).toBeVisible();
+  await expect(dailyChart.getByRole('row', { name: /2026-09-02.*Unavailable/ })).toBeVisible();
+  await expect(dailyChart.getByRole('row', { name: /2026-09-03.*-0[.,]02/ })).toBeVisible();
+  await expect(dailyChart.getByRole('row', { name: /2026-09-04.*0[.,]00$/ })).toBeVisible();
+  const comparisonsBeforeRetry = comparisons;
+  await retryBalances.click();
+  try {
+    await expect(retryBalances).toBeDisabled();
+    await expect(differenceChart).toBeVisible();
+    await expect(dailyChart.getByRole('row', { name: /2026-09-01.*79[.,]99/ })).toBeVisible();
+  } finally {
+    releaseRetry();
+  }
+  await expect(
+    dailyChart.getByRole('row', { name: /2026-09-02.*80[.,]00.*0[.,]00$/ })
+  ).toBeVisible();
+  await expect(retryBalances).toHaveCount(0);
+  expect(comparisons).toBe(comparisonsBeforeRetry);
+  await dailyChart.getByText('Daily balance values').click();
+  const balanceDetails = page.getByText('Balance details', { exact: true });
+  const difference = page.getByRole('columnheader', { name: 'Difference (Alior − Firefly)' });
+  await expect(difference).toBeHidden();
+  await balanceDetails.click();
+  await expect(difference).toBeVisible();
+  await expect(page.getByRole('row', { name: /Closing.*-0\.02 PLN/ })).toBeVisible();
+  await expect(
+    page.getByRole('row', { name: /Change during period.*-35\.00 PLN.*-14\.97 PLN.*-20\.03 PLN/ })
+  ).toBeVisible();
+  await balanceDetails.click();
+
+  const cards = page.getByRole('article');
+  const attention = page.getByRole('button', { name: 'Needs attention (6)' });
+  await expect(attention).toHaveAttribute('aria-pressed', 'true');
+  await expect(cards).toHaveCount(6);
+  await expect(cards.filter({ hasText: /Missing operation.*PDF page 4/ })).toHaveCount(1);
+  const extra = cards.filter({ hasText: 'Extra operation' });
+  await expect(extra.getByText('-20.00 PLN', { exact: true })).toBeVisible();
+  await expect(cards.filter({ hasText: /Possible extra in Firefly \(1\)/ })).toHaveCount(1);
+  const duplicate = cards.filter({
+    has: page.getByRole('heading', { name: 'Possible duplicate in Firefly' })
+  });
+  await expect(duplicate).toContainText('Same transfer reference');
+  await expect(duplicate).toContainText('1 Alior · 2 Firefly');
+  await expect(
+    duplicate.getByRole('link', { name: 'Open transaction #28 in Firefly' })
+  ).toBeVisible();
+  await expect(
+    duplicate.getByRole('link', { name: 'Open transaction #29 in Firefly' })
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: 'Different date (1)' }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText('Firefly date outside statement period');
+  const fireflyColumn = cards.getByRole('heading', { name: 'Firefly', exact: true }).locator('..');
+  await expect(fireflyColumn).toContainText('· Transfer');
+  await expect(fireflyColumn).toContainText('Counterparty Example recipient');
+  await expect(fireflyColumn).toContainText('Counterparty account •••• 1234');
+  await expect(fireflyColumn).toContainText('Notes Invoice reference 17');
+
+  await page.getByRole('button', { name: 'Uncertain counterparty (1)' }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText('Booking date and amount match');
+  await expect(cards.first()).toContainText('4321');
+  await expect(fireflyColumn).toContainText('Counterparty account unavailable');
+  await expect(cards.first()).not.toContainText('11111111111111111111114321');
+  await expect(page.getByRole('link', { name: 'Open transaction #27 in Firefly' })).toHaveAttribute(
+    'href',
+    'https://firefly.example/ledger/transactions/show/27'
+  );
+
+  await page.getByRole('button', { name: 'Matched (4)' }).click();
+  await expect(cards).toHaveCount(4);
+  await expect(cards.filter({ hasText: 'Same BLIK type' })).toHaveCount(2);
+  await expect(
+    cards
+      .filter({ hasText: 'Same BLIK type' })
+      .filter({ hasText: '2 Alior · 2 Firefly · -10.00 PLN each' })
+  ).toHaveCount(1);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  const cardSources = cards.first().getByRole('heading', { name: /^(Alior|Firefly)$/ });
+  const [alior, firefly] = await Promise.all([
+    cardSources.nth(0).boundingBox(),
+    cardSources.nth(1).boundingBox()
+  ]);
+  expect(firefly!.y).toBeGreaterThan(alior!.y);
+
+  balancesMatch = true;
+  await page.reload();
+  await expect(
+    page.getByRole('heading', { name: /Balances match · 5 transaction exceptions/ })
+  ).toBeVisible();
+  await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
+  await expect(attention).toHaveAttribute('aria-pressed', 'true');
+  expect(uploads).toBe(1);
+
+  previewLimitReached = true;
+  await uploadInput.setInputFiles({
+    name: 'synthetic.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4')
+  });
+  const reviewStatement = page.getByRole('button', { name: 'Review statement' });
+  await reviewStatement.click();
+  await expect(page.getByRole('alert')).toHaveText('Too many active statement previews.');
+  const clearPreviews = page.getByRole('button', { name: 'Clear my previews' });
+  const clearDialog = page.getByRole('dialog', { name: 'Clear your statement previews?' });
+  await clearPreviews.click();
+  await clearDialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(clearRequests).toBe(0);
+  await clearPreviews.click();
+  await clearDialog.getByRole('button', { name: 'Clear previews' }).click();
+  await expect(page.getByText('Cleared 5 statement previews.')).toBeVisible();
+  await expect(page).toHaveURL(/\/tx\/statement-review$/);
+  await expect(page.getByRole('heading', { name: 'Operations' })).toHaveCount(0);
+  expect(clearRequests).toBe(1);
+  await reviewStatement.click();
+  await expect(page).toHaveURL(new RegExp(`preview_id=${id}`));
+  expect(uploads).toBe(3);
+
+  expired = true;
+  await page.reload();
+  await expect(page.getByRole('alert')).toHaveText(
+    'Preview expired or unavailable. Upload the PDF again.'
+  );
+  await expect(page.getByRole('heading', { name: 'Operations' })).toHaveCount(0);
+});

@@ -46,6 +46,11 @@
           icon: icons.DocumentMagnifyingGlass
         },
         {
+          label: 'Statement review',
+          href: resolve('tx/statement-review'),
+          icon: icons.DocumentMagnifyingGlass
+        },
+        {
           label: 'Potential duplicates',
           href: resolve('tx/duplicates'),
           icon: icons.DocumentMagnifyingGlass

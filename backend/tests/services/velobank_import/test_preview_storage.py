@@ -142,7 +142,7 @@ def test_deadline_bounds_the_entire_redis_operation(monkeypatch):
     redis.get.side_effect = slow
     original_timeout = asyncio.timeout
     monkeypatch.setattr(
-        "services.velobank_import.redis_store.asyncio.timeout",
+        "services.infrastructure.redis_previews.asyncio.timeout",
         lambda _: original_timeout(0.01),
     )
     with pytest.raises(PreviewStoreUnavailable):
