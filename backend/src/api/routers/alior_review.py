@@ -32,7 +32,9 @@ from services.reconciliation.alior_preview import AliorPreview, RedisAliorPrevie
 from services.reconciliation.alior_review import (
     AliorReview,
     InvalidReviewAccount,
+    MonthlyBalances,
     compare_alior_statement,
+    read_monthly_balances,
 )
 from settings import settings
 
@@ -148,6 +150,31 @@ async def upload_statement(
 @router.get("/previews/{preview_id}")
 async def get_statement(preview_id: UUID, user: User, store: Store) -> StatementPreview:
     return preview_response(await owned_preview(store, preview_id, user))
+
+
+@router.get("/previews/{preview_id}/daily-balances")
+async def get_daily_balances(
+    preview_id: UUID,
+    user: User,
+    store: Store,
+    account_id: Annotated[int, Query(gt=0)],
+    month: date,
+) -> MonthlyBalances:
+    statement = (await owned_preview(store, preview_id, user)).statement
+    if not (
+        statement.date_from.replace(day=1)
+        <= month.replace(day=1)
+        <= statement.date_to.replace(day=1)
+    ):
+        raise HTTPException(422, "Choose a month within the statement period.")
+    try:
+        return await read_monthly_balances(
+            review_client(), statement, account_id=account_id, month=month
+        )
+    except InvalidReviewAccount as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except FireflyAPIError:
+        raise HTTPException(502, "Could not read Firefly accounts.") from None
 
 
 @router.get("/previews/{preview_id}/comparison")

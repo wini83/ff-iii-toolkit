@@ -5,6 +5,7 @@
   import * as api from '#lib/api/alior-review.js';
   import { ApiError } from '#lib/api/errors.js';
   import WorkflowHeader from '#lib/components/WorkflowHeader.svelte';
+  import DailyBalanceChart from './DailyBalanceChart.svelte';
 
   const pageSize = 50;
   const balanceIssues: Record<api.BalanceIssue, string> = {
@@ -403,6 +404,16 @@
               </div>
             {/each}
           </dl>
+          {#if review?.account}
+            {#key `${statement.id}:${review.account.id}`}
+              <DailyBalanceChart
+                previewId={statement.id}
+                accountId={review.account.id}
+                dateFrom={statement.date_from}
+                dateTo={statement.date_to}
+              />
+            {/key}
+          {/if}
         </div>
       {/if}
       <details class="space-y-2" open={!comparison}>

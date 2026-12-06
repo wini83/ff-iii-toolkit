@@ -2,10 +2,13 @@
 
 import asyncio
 import datetime
+from calendar import monthrange
+from collections import defaultdict
 from decimal import Decimal
 from typing import Literal
 
 from ff_iii_luciferin.api import FireflyAPIError, FireflyClient
+from ff_iii_luciferin.domain.models import SimplifiedAccount
 from ff_iii_luciferin.services.transactions import fetch_transactions_with_stats
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -55,6 +58,18 @@ class BalanceMovement(BaseModel):
     difference: Decimal
 
 
+class DailyBalance(BaseModel):
+    day: datetime.date
+    bank: Decimal
+    firefly: Decimal | None
+    difference: Decimal | None
+
+
+class MonthlyBalances(BaseModel):
+    currency: str
+    days: list[DailyBalance]
+
+
 class AliorReview(BaseModel):
     accounts: list[ReviewAccount]
     account: ReviewAccount | None = None
@@ -77,6 +92,20 @@ _BALANCE_ERRORS: dict[str, BalanceIssue] = {
 }
 
 
+async def _firefly_balance(
+    client: FireflyClient, account_id: int, day: datetime.date, currency: str
+) -> tuple[BalanceValue, list[BalanceIssue]]:
+    try:
+        balance = await client.get_account_balance(account_id, on_date=day)
+    except FireflyAPIError as exc:
+        return BalanceValue(), [_BALANCE_ERRORS.get(str(exc), "unavailable")]
+
+    value = BalanceValue(
+        amount=balance.amount, date=balance.as_of, currency=balance.currency_code
+    )
+    return value, [] if balance.currency_code == currency else ["currency_mismatch"]
+
+
 async def compare_balance(
     client: FireflyClient,
     account_id: int,
@@ -86,29 +115,83 @@ async def compare_balance(
     currency: str,
 ) -> BalanceComparison:
     bank = BalanceValue(date=day, amount=amount, currency=currency)
-    try:
-        balance = await client.get_account_balance(account_id, on_date=day)
-    except FireflyAPIError as exc:
-        issue = _BALANCE_ERRORS.get(str(exc), "unavailable")
-        return BalanceComparison(
-            kind=kind, bank=bank, firefly=BalanceValue(), issues=[issue]
-        )
+    firefly, issues = await _firefly_balance(client, account_id, day, currency)
+    if issues or firefly.amount is None:
+        return BalanceComparison(kind=kind, bank=bank, firefly=firefly, issues=issues)
 
-    firefly = BalanceValue(
-        amount=balance.amount, date=balance.as_of, currency=balance.currency_code
-    )
-    if balance.currency_code != currency:
-        return BalanceComparison(
-            kind=kind, bank=bank, firefly=firefly, issues=["currency_mismatch"]
-        )
-
-    difference = amount - balance.amount
+    difference = amount - firefly.amount
     return BalanceComparison(
         kind=kind,
         bank=bank,
         firefly=firefly,
         issues=["amount_mismatch"] if difference else [],
         difference=difference,
+    )
+
+
+def _matching_accounts(
+    accounts: list[SimplifiedAccount], statement_account: str
+) -> dict[int, ReviewAccount]:
+    return {
+        account.id: ReviewAccount(id=account.id, name=account.name)
+        for account in accounts
+        if account.type == "asset"
+        and statement_account
+        in {
+            account_number(account.iban or ""),
+            account_number(account.account_number or ""),
+        }
+    }
+
+
+async def read_monthly_balances(
+    client: FireflyClient,
+    statement: AliorStatement,
+    *,
+    account_id: int,
+    month: datetime.date,
+) -> MonthlyBalances:
+    accounts = await client.fetch_accounts(account_type="all")
+    if account_id not in _matching_accounts(accounts, statement.account):
+        raise InvalidReviewAccount(
+            "Choose a Firefly account with the statement account number."
+        )
+
+    start = max(month.replace(day=1), statement.date_from)
+    end = min(
+        month.replace(day=monthrange(month.year, month.month)[1]), statement.date_to
+    )
+    movements: dict[datetime.date, Decimal] = defaultdict(Decimal)
+    bank = statement.opening_balance
+    for operation in statement.operations:
+        if operation.booking_date < start:
+            bank += operation.amount
+        elif operation.booking_date <= end:
+            movements[operation.booking_date] += operation.amount
+
+    # Limit concurrent reads against Firefly while loading a month.
+    slots = asyncio.Semaphore(5)
+
+    async def read_day(day: datetime.date, bank: Decimal) -> DailyBalance:
+        async with slots:
+            value, issues = await _firefly_balance(
+                client, account_id, day, statement.currency
+            )
+        firefly = value.amount if not issues else None
+        return DailyBalance(
+            day=day,
+            bank=bank,
+            firefly=firefly,
+            difference=bank - firefly if firefly is not None else None,
+        )
+
+    requests = []
+    for ordinal in range(start.toordinal(), end.toordinal() + 1):
+        day = datetime.date.fromordinal(ordinal)
+        bank += movements[day]
+        requests.append(read_day(day, bank))
+    return MonthlyBalances(
+        currency=statement.currency, days=await asyncio.gather(*requests)
     )
 
 
@@ -119,16 +202,7 @@ async def compare_alior_statement(
     account_id: int | None,
 ) -> AliorReview:
     all_accounts = await client.fetch_accounts(account_type="all")
-    accounts = {
-        account.id: ReviewAccount(id=account.id, name=account.name)
-        for account in all_accounts
-        if account.type == "asset"
-        and statement.account
-        in {
-            account_number(account.iban or ""),
-            account_number(account.account_number or ""),
-        }
-    }
+    accounts = _matching_accounts(all_accounts, statement.account)
     options = sorted(
         accounts.values(), key=lambda account: (account.name.casefold(), account.id)
     )

@@ -550,6 +550,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/reconciliation/alior/previews/{preview_id}/daily-balances': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Daily Balances */
+    get: operations['get_daily_balances_api_reconciliation_alior_previews__preview_id__daily_balances_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/reconciliation/alior/previews/{preview_id}/comparison': {
     parameters: {
       query?: never;
@@ -1823,6 +1840,20 @@ export interface components {
       /** Difference */
       difference: string;
     };
+    /** DailyBalance */
+    DailyBalance: {
+      /**
+       * Day
+       * Format: date
+       */
+      day: string;
+      /** Bank */
+      bank: string;
+      /** Firefly */
+      firefly: string | null;
+      /** Difference */
+      difference: string | null;
+    };
     /** DuplicateOptions */
     DuplicateOptions: {
       /** Accounts */
@@ -2034,6 +2065,13 @@ export interface components {
       snapshot_timestamp: string;
       /** Firefly Url */
       firefly_url: string | null;
+    };
+    /** MonthlyBalances */
+    MonthlyBalances: {
+      /** Currency */
+      currency: string;
+      /** Days */
+      days: components['schemas']['DailyBalance'][];
     };
     /** OperationEvidence */
     OperationEvidence: {
@@ -3977,6 +4015,42 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['StatementPreview'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_daily_balances_api_reconciliation_alior_previews__preview_id__daily_balances_get: {
+    parameters: {
+      query: {
+        account_id: number;
+        month: string;
+      };
+      header?: never;
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['MonthlyBalances'];
         };
       };
       /** @description Validation Error */

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from typing import Annotated
@@ -11,7 +12,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from fastapi import FastAPI, Header
-from ff_iii_luciferin.api import FireflyClient
+from ff_iii_luciferin.api import FireflyAPIError, FireflyClient
 from ff_iii_luciferin.domain.models import AccountBalance, SimplifiedAccount
 from ff_iii_luciferin.services.transactions import FetchTransactionsStats
 from pydantic import SecretStr
@@ -247,6 +248,53 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                 "currency": "PLN",
                 "difference": "9.50",
             }
+
+            async def daily_balance(account_id, *, on_date):
+                assert account_id == 1
+                if on_date.day == 2:
+                    raise FireflyAPIError("Balance is not for the end of the day")
+                currency = "EUR" if on_date.day == 3 else "PLN"
+                return AccountBalance(account_id, Decimal("975.01"), currency, on_date)
+
+            firefly.get_account_balance.side_effect = daily_balance
+            daily_url = f"{url}/daily-balances"
+            params = {"account_id": 1, "month": "2026-09-01"}
+            assert (
+                await api.get(daily_url, params=params, headers=other_user)
+            ).status_code == 404
+            assert (
+                await api.get(daily_url, params={**params, "account_id": 3})
+            ).status_code == 422
+            assert (
+                await api.get(daily_url, params={**params, "month": "2026-10-01"})
+            ).status_code == 422
+            daily_response = await api.get(daily_url, params=params)
+            assert daily_response.status_code == 200
+            assert daily_response.headers["cache-control"] == "no-store"
+            daily = daily_response.json()
+            assert daily["currency"] == "PLN"
+            assert len(daily["days"]) == 30
+            assert daily["days"][:3] == [
+                {
+                    "day": "2026-09-01",
+                    "bank": "975.00",
+                    "firefly": "975.01",
+                    "difference": "-0.01",
+                },
+                {
+                    "day": "2026-09-02",
+                    "bank": "975.00",
+                    "firefly": None,
+                    "difference": None,
+                },
+                {
+                    "day": "2026-09-03",
+                    "bank": "966.00",
+                    "firefly": None,
+                    "difference": None,
+                },
+            ]
+            assert daily["days"][-1]["bank"] == "966.00"
             entries.clear()
             expired = await api.get(url)
             assert expired.status_code == 404
@@ -269,6 +317,30 @@ def test_invalid_pdf_does_not_create_preview():
         redis.eval.assert_not_awaited()
 
     asyncio.run(exercise())
+
+
+def test_daily_balances_carry_prior_month_movements_into_a_partial_month():
+    statement = replace(parse_pdf(statement_pdf()), date_to=date(2026, 10, 2))
+    firefly = AsyncMock()
+    firefly.fetch_accounts.return_value = [
+        SimplifiedAccount(1, "Alior", "asset", iban=NRB)
+    ]
+
+    async def daily_balance(account_id, *, on_date):
+        return AccountBalance(account_id, Decimal("966.00"), "PLN", on_date)
+
+    firefly.get_account_balance.side_effect = daily_balance
+    result = asyncio.run(
+        service.read_monthly_balances(
+            firefly, statement, account_id=1, month=date(2026, 10, 1)
+        )
+    )
+    assert [point.day for point in result.days] == [
+        date(2026, 10, 1),
+        date(2026, 10, 2),
+    ]
+    assert all(point.bank == statement.closing_balance for point in result.days)
+    assert all(point.difference == Decimal("0.00") for point in result.days)
 
 
 @pytest.mark.parametrize(

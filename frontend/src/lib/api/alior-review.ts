@@ -7,6 +7,7 @@ export type AliorReview = components['schemas']['AliorReview'];
 export type OperationResult = components['schemas']['AliorOperationResult'];
 export type BalanceValue = components['schemas']['BalanceValue'];
 export type BalanceIssue = components['schemas']['BalanceComparison']['issues'][number];
+export type MonthlyBalances = components['schemas']['MonthlyBalances'];
 
 export async function uploadStatement(file: File): Promise<StatementPreview> {
   const form = new FormData();
@@ -44,5 +45,23 @@ export async function getComparison(previewId: string, accountId?: number): Prom
   );
   if (!response.ok || !data)
     throw normalizeApiError(error, 'Cannot compare with Firefly', response.status);
+  return data;
+}
+
+export async function getDailyBalances(
+  previewId: string,
+  accountId: number,
+  month: string,
+  signal: AbortSignal
+): Promise<MonthlyBalances> {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.GET('/api/reconciliation/alior/previews/{preview_id}/daily-balances', {
+      params: { path: { preview_id: previewId }, query: { account_id: accountId, month } },
+      headers,
+      signal
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot load daily balances', response.status);
   return data;
 }

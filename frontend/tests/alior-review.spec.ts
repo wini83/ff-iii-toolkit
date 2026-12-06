@@ -36,7 +36,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     expires_at: new Date(Date.now() + 1800_000).toISOString(),
     account: '11111111111111111111111111',
     currency: 'PLN',
-    date_from: '2026-09-01',
+    date_from: '2026-08-30',
     date_to: '2026-09-30',
     opening_balance: '100.00',
     closing_balance: '65.00',
@@ -55,7 +55,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     { id: 9, name: 'Second Firefly account' }
   ];
   const closing = { amount: '65.00', date: '2026-09-30', currency: 'PLN' };
-  const opening = { amount: '100.00', date: '2026-08-31', currency: 'PLN' };
+  const opening = { amount: '100.00', date: '2026-08-29', currency: 'PLN' };
   let uploads = 0;
   let expired = false;
   let balancesMatch = false;
@@ -81,6 +81,25 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
         return expired
           ? route.fulfill({ status: 404, json: { detail: 'Preview expired or unavailable.' } })
           : route.fulfill({ json: statement });
+      if (path === `${root}/${id}/daily-balances`) {
+        expect(url.searchParams.get('account_id')).toBe('9');
+        const month = url.searchParams.get('month');
+        expect(['2026-08-01', '2026-09-01']).toContain(month);
+        return route.fulfill({
+          json: {
+            currency: 'PLN',
+            days:
+              month === '2026-08-01'
+                ? [{ day: '2026-08-30', bank: '100.00', firefly: null, difference: null }]
+                : [
+                    { day: '2026-09-01', bank: '80.00', firefly: '79.99', difference: '0.01' },
+                    { day: '2026-09-02', bank: '80.00', firefly: null, difference: null },
+                    { day: '2026-09-03', bank: '80.00', firefly: '80.02', difference: '-0.02' },
+                    { day: '2026-09-04', bank: '80.00', firefly: '80.00', difference: '0.00' }
+                  ]
+          }
+        });
+      }
       if (path === `${root}/${id}/comparison`) {
         expect(route.request().method()).toBe('GET');
         if (!url.searchParams.has('account_id')) return route.fulfill({ json: { accounts } });
@@ -249,6 +268,42 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(
     page.getByText('+20.01 PLN', { exact: true }).filter({ visible: true })
   ).toBeVisible();
+  const dailyChart = page.getByRole('region', { name: 'Daily closing balances' });
+  const balancesChart = dailyChart.getByRole('img', {
+    name: 'Alior and Firefly daily closing balances'
+  });
+  const differenceChart = dailyChart.getByRole('img', {
+    name: 'Daily balance difference between Alior and Firefly'
+  });
+  await expect(balancesChart).toBeVisible();
+  await expect(differenceChart).toHaveCount(0);
+  await expect(dailyChart.getByText('August 2026')).toBeVisible();
+  await dailyChart.getByRole('button', { name: 'Next month' }).click();
+  await expect(dailyChart.getByText('September 2026')).toBeVisible();
+  await expect(differenceChart).toBeVisible();
+  const canvases = dailyChart.locator('canvas');
+  await expect
+    .poll(() =>
+      canvases.evaluateAll(
+        (elements: HTMLCanvasElement[]) =>
+          elements.filter((element) => {
+            const pixels = element
+              .getContext('2d')
+              ?.getImageData(0, 0, element.width, element.height).data;
+            return pixels?.some((value, index) => index % 4 === 3 && value > 0);
+          }).length
+      )
+    )
+    .toBe(2);
+  await expect(dailyChart.getByText('Firefly balance unavailable for 1 of 4 days.')).toBeVisible();
+  await dailyChart.getByText('Daily balance values').click();
+  await expect(
+    dailyChart.getByRole('row', { name: /2026-09-01.*79[.,]99.*\+0[.,]01/ })
+  ).toBeVisible();
+  await expect(dailyChart.getByRole('row', { name: /2026-09-02.*Unavailable/ })).toBeVisible();
+  await expect(dailyChart.getByRole('row', { name: /2026-09-03.*-0[.,]02/ })).toBeVisible();
+  await expect(dailyChart.getByRole('row', { name: /2026-09-04.*0[.,]00$/ })).toBeVisible();
+  await dailyChart.getByText('Daily balance values').click();
   const balanceDetails = page.getByText('Balance details', { exact: true });
   const difference = page.getByRole('columnheader', { name: 'Difference (Alior − Firefly)' });
   await expect(difference).toBeHidden();
