@@ -75,6 +75,18 @@ redis.call('ZREM', KEYS[1], ARGV[1])
 return removed
 """
 
+DELETE_OWNED = """
+local index, prefix, owner = KEYS[1], ARGV[1], ARGV[2]
+local removed = 0
+for _, member in ipairs(redis.call('ZRANGE', index, 0, -1)) do
+    if string.sub(member, 1, string.len(owner)) == owner then
+        removed = removed + redis.call('DEL', prefix .. member)
+        redis.call('ZREM', index, member)
+    end
+end
+return removed
+"""
+
 
 class RedisPreviewStorage:
     def __init__(
@@ -139,3 +151,8 @@ class RedisPreviewStorage:
         )
         if not removed:
             raise PreviewNotFound()
+
+    async def remove_owned(self, owner: UUID) -> int:
+        return await self._execute(
+            self.redis.eval, DELETE_OWNED, 1, self.index, self.prefix, f"{owner}:"
+        )

@@ -24,6 +24,15 @@ export async function uploadStatement(file: File): Promise<StatementPreview> {
   return data;
 }
 
+export async function clearStatementPreviews(): Promise<number> {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.DELETE('/api/reconciliation/alior/previews', { headers })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot clear statement previews', response.status);
+  return data.removed;
+}
+
 export async function getStatement(previewId: string): Promise<StatementPreview> {
   const { data, error, response } = await apiRequest((api, headers) =>
     api.GET('/api/reconciliation/alior/previews/{preview_id}', {

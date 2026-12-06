@@ -527,7 +527,8 @@ export interface paths {
     put?: never;
     /** Upload Statement */
     post: operations['upload_statement_api_reconciliation_alior_previews_post'];
-    delete?: never;
+    /** Clear Statement Previews */
+    delete: operations['clear_statement_previews_api_reconciliation_alior_previews_delete'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1694,6 +1695,11 @@ export interface components {
     CategorySuggestionsResponse: {
       /** Suggestions */
       suggestions: components['schemas']['CategorySuggestionDto'][];
+    };
+    /** ClearStatementPreviewsResult */
+    ClearStatementPreviewsResult: {
+      /** Removed */
+      removed: number;
     };
     /** ComparisonRow */
     ComparisonRow: {
@@ -3982,6 +3988,37 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['StatementPreview'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  clear_statement_previews_api_reconciliation_alior_previews_delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ClearStatementPreviewsResult'];
         };
       };
       /** @description Validation Error */
