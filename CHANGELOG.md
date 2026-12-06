@@ -6,6 +6,20 @@ The monorepo uses one product version for the backend and frontend. Component
 changelogs under `backend/` and `frontend/` remain available as historical
 records for releases before the migration.
 
+## v3.12.0 (2026-12-06)
+
+### Feat
+
+- **reconciliation**: let users clear Alior statement previews (#192)
+- **reconciliation**: add read-only Alior statement review (#188)
+- **reconciliation**: normalize Alior description evidence (#187)
+- **reconciliation**: parse and validate Alior PDF statements (#184)
+
+### Fix
+
+- **reconciliation**: identify duplicate Revolut top-ups (#191)
+- **reconciliation**: read older Alior statements (#190)
+
 ## v3.11.2 (2026-12-03)
 
 ### Fix
