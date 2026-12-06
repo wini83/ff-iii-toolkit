@@ -253,6 +253,21 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   amount: repeated.amount,
                   status: 'count_mismatch',
                   reason: 'card_merchant'
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [{ ...transfer, description: 'PRZELEW KRAJOWY OBATEST0000000001' }],
+                  firefly: [
+                    { id: 28, date: transfer.booking_date, description: 'OBATEST0000000001' },
+                    {
+                      id: 29,
+                      date: transfer.booking_date,
+                      description: 'OBA topup from Jane Doe OBATEST0000000001'
+                    }
+                  ],
+                  amount: transfer.amount,
+                  status: 'count_mismatch',
+                  reason: 'transfer_reference'
                 }
               ],
               skipped_multipart: 0,
@@ -282,7 +297,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(page.getByRole('heading', { name: 'Second Firefly account' })).toBeVisible();
   await expect(
     page.getByRole('heading', {
-      name: 'Balances differ · 4 transaction exceptions · 1 uncertain counterparty'
+      name: 'Balances differ · 5 transaction exceptions · 1 uncertain counterparty'
     })
   ).toBeVisible();
   await expect(page.getByText('Opening balance difference', { exact: true })).toBeVisible();
@@ -354,13 +369,24 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await balanceDetails.click();
 
   const cards = page.getByRole('article');
-  const attention = page.getByRole('button', { name: 'Needs attention (5)' });
+  const attention = page.getByRole('button', { name: 'Needs attention (6)' });
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
-  await expect(cards).toHaveCount(5);
+  await expect(cards).toHaveCount(6);
   await expect(cards.filter({ hasText: /Missing operation.*PDF page 4/ })).toHaveCount(1);
   const extra = cards.filter({ hasText: 'Extra operation' });
   await expect(extra.getByText('-20.00 PLN', { exact: true })).toBeVisible();
   await expect(cards.filter({ hasText: /Possible extra in Firefly \(1\)/ })).toHaveCount(1);
+  const duplicate = cards.filter({
+    has: page.getByRole('heading', { name: 'Possible duplicate in Firefly' })
+  });
+  await expect(duplicate).toContainText('Same transfer reference');
+  await expect(duplicate).toContainText('1 Alior · 2 Firefly');
+  await expect(
+    duplicate.getByRole('link', { name: 'Open transaction #28 in Firefly' })
+  ).toBeVisible();
+  await expect(
+    duplicate.getByRole('link', { name: 'Open transaction #29 in Firefly' })
+  ).toBeVisible();
 
   await page.getByRole('button', { name: 'Different date (1)' }).click();
   await expect(cards).toHaveCount(1);
@@ -403,7 +429,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   balancesMatch = true;
   await page.reload();
   await expect(
-    page.getByRole('heading', { name: /Balances match · 4 transaction exceptions/ })
+    page.getByRole('heading', { name: /Balances match · 5 transaction exceptions/ })
   ).toBeVisible();
   await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
   await expect(attention).toHaveAttribute('aria-pressed', 'true');

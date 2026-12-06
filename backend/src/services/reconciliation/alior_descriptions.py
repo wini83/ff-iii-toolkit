@@ -48,8 +48,10 @@ _DOMESTIC_TRANSFER_HEADER = re.compile(
     r"|przelew express elixir|zlecenie stałe|spłata kredytu)(?=[ ;]|$)"
 )
 _DOMESTIC_TRANSFER_COUNTERPARTY = re.compile(
-    r"^(.+?) +(?:nowa bankowość mobilna|bankowość internetowa)(?: +(.+)|$)"
+    r"^(.+?) +(?:nowa bankowość mobilna|(?:nowa )?bankowość internetowa)(?: +(.+)|$)"
 )
+_OBA_REFERENCE = r"oba[a-z0-9]{14}"
+_REVOLUT_TOPUP = re.compile(rf"(?:oba topup from .+ )?({_OBA_REFERENCE})")
 _MUNICIPAL_HEADER = re.compile(
     r"^zakup biletu (?:komunikacji miejskiej|parkingowego)\b"
 )
@@ -84,6 +86,7 @@ class AliorDescriptionEvidence:
     payment_reference_kind: Literal["bpid", "order", "refund", "cashback"] | None = None
     operation_title: str | None = None
     municipal_reference: str | None = None
+    transfer_reference: str | None = None
 
 
 def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
@@ -146,10 +149,15 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
         details = _details_after_account(
             title[domestic_transfer.end() :], _DOMESTIC_TRANSFER_COUNTERPARTY
         )
+        operation_title = details[2] if details else None
+        reference = re.fullmatch(
+            _OBA_REFERENCE, (operation_title or "").replace(" ", "")
+        )
         return AliorDescriptionEvidence(
             "domestic_transfer",
             counterparty_name=details[1] if details else None,
-            operation_title=details[2] if details else None,
+            operation_title=operation_title,
+            transfer_reference=reference[0] if reference else None,
         )
 
     if _MUNICIPAL_HEADER.match(title) or _MUNICIPAL_REFERENCE.match(title):
@@ -180,6 +188,8 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
             )
     if title in _GENERIC_BLIK_TITLES:
         return AliorDescriptionEvidence("blik_generic")
+    if reference := _REVOLUT_TOPUP.fullmatch(title):
+        return AliorDescriptionEvidence("other", transfer_reference=reference[1])
     return AliorDescriptionEvidence("other")
 
 

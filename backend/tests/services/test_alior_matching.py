@@ -333,6 +333,52 @@ def test_fragmented_domestic_title_surfaces_an_extra_copy(copy_iban, reason):
     assert [entry.id for entry in row.firefly] == [10, 11]
 
 
+def test_revolut_topup_reference_exposes_two_imports_as_a_count_mismatch():
+    reference = "OBATEST0000000001"
+    bank = operation(
+        f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Jan Testowy Nowa Bankowość Internetowa {reference}",
+        "-2200.00",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    imported = transaction(id=10, amount=Decimal("2200"), description=reference)
+    revolut = replace(
+        imported, id=11, description=f"OBA topup from Jan Testowy {reference}"
+    )
+
+    (row,) = compare([bank], [imported, revolut])
+
+    assert (row.status, row.reason) == ("count_mismatch", "transfer_reference")
+    assert [entry.id for entry in row.firefly] == [10, 11]
+
+
+@pytest.mark.parametrize(
+    ("reference", "iban", "expected"),
+    [
+        ("OBATEST0000000001", ACCOUNT_NUMBER, ("confirmed", "transfer_reference")),
+        ("OBATEST0000000001", OTHER_NUMBER, ("review", "insufficient_evidence")),
+        ("OBATEST0000000002", ACCOUNT_NUMBER, ("missing", "no_candidate")),
+    ],
+)
+def test_revolut_topup_requires_a_compatible_reference_and_account(
+    reference, iban, expected
+):
+    bank = operation(
+        f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Jan Testowy Nowa Bankowość Internetowa OBATEST000 0000001",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    imported = transaction(
+        description=f"OBA topup from Jan Testowy {reference}",
+        amount=Decimal("18"),
+        destination_account=replace(SHOP, iban=iban),
+    )
+    rows = compare([bank], [imported])
+
+    assert (rows[0].status, rows[0].reason) == expected
+    assert [row.status for row in rows[1:]] == (
+        ["extra"] if expected[0] == "missing" else []
+    )
+
+
 def test_unique_strong_titles_disambiguate_equal_amount_transfers():
     titles = ["Prezent pierwszy", "Prezent drugi", "Prezent trzeci", "Podziękowanie"]
     bank = [
