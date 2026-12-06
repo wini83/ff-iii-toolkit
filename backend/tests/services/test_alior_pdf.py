@@ -7,6 +7,10 @@ from services.reconciliation.alior_pdf import AliorPdfParseError, parse_pdf
 
 ACCOUNT = "11 2222 3333 4444 5555 6666 7777"
 COUNTERPARTY = "99 8888 7777 6666 5555 4444 3333"
+DEPOSIT_NOTICE = (
+    "Środki pieniężne zgromadzone na rachunku bankowym, "
+    "dla którego został wygenerowany niniejszy wyciąg, chronione są w ustawowym zakresie."
+)
 
 
 def _pdf(streams: list[list[str]]) -> bytes:
@@ -16,7 +20,7 @@ def _pdf(streams: list[list[str]]) -> bytes:
         b"",
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
         b"/Encoding << /BaseEncoding /WinAnsiEncoding "
-        b"/Differences [165 /Aogonek 179 /lslash 185 /aogonek 191 /zdotaccent 202 /Eogonek "
+        b"/Differences [140 /Sacute 165 /Aogonek 179 /lslash 185 /aogonek 191 /zdotaccent 202 /Eogonek "
         b"234 /eogonek 241 /nacute] >> >>",
     ]
     page_ids = []
@@ -216,6 +220,7 @@ def test_reports_missing_statement_page(statement_pages):
         parse_pdf(_pdf(statement_pages[:1]))
 
 
+@pytest.mark.parametrize("notice", ["Komunikaty", DEPOSIT_NOTICE])
 @pytest.mark.parametrize(
     ("extra_command", "error"),
     [
@@ -226,7 +231,7 @@ def test_reports_missing_statement_page(statement_pages):
     ],
 )
 def test_last_statement_page_may_contain_only_notices(
-    statement_pages, extra_command, error
+    statement_pages, notice, extra_command, error
 ):
     for index in (1, 2):
         statement_pages[index - 1] = [
@@ -238,7 +243,7 @@ def test_last_statement_page_may_contain_only_notices(
         _text(70, 795, "Wyciąg za okres: 2026.09.01 - 2026.09.30"),
         _text(70, 775, "Strona 3 z 3"),
         _text(70, 760, "Wyciąg z rachunku bankowego"),
-        _text(74, 680, "Komunikaty"),
+        _text(74, 680, notice),
         _text(70, 625, "Informacja dla klienta"),
     ]
     if extra_command is not None:
@@ -255,8 +260,9 @@ def test_last_statement_page_may_contain_only_notices(
 
 
 @pytest.mark.parametrize("amount_offset", [0, 10])
+@pytest.mark.parametrize("notice", ["Komunikaty", DEPOSIT_NOTICE])
 def test_notices_page_with_offsetting_operations_and_no_frame_is_rejected(
-    amount_offset,
+    amount_offset, notice
 ):
     first = _statement_page(1, 2, [], closing="1 000,00")
     last = [
@@ -264,7 +270,7 @@ def test_notices_page_with_offsetting_operations_and_no_frame_is_rejected(
         _text(70, 795, "Wyciąg za okres: 2026.09.01 - 2026.09.30"),
         _text(70, 775, "Strona 2 z 2"),
         _text(70, 760, "Wyciąg z rachunku bankowego"),
-        _text(74, 680, "Komunikaty"),
+        _text(74, 680, notice),
         _text(71, 625, "2026.09.30"),
         _text(163, 625, "Przelew"),
         _text(445, 625 - amount_offset, "-50,00"),
@@ -294,8 +300,12 @@ def test_fee_appendix_can_report_no_fees(statement_pages, appendix_number):
         assert len(parse_pdf(_pdf(statement_pages)).operations) == 3
 
 
-def test_accepts_empty_period_with_equal_balances():
-    statement = parse_pdf(_pdf([_statement_page(1, 1, [], closing="1 000,00")]))
+@pytest.mark.parametrize("opening_label", ["Saldo początkowe", "Saldo poczatkowe"])
+def test_accepts_empty_period_with_equal_balances(opening_label):
+    page = _statement_page(1, 1, [], closing="1 000,00")
+    page = [command.replace("Saldo początkowe", opening_label) for command in page]
+    statement = parse_pdf(_pdf([page]))
+    assert statement.opening_balance == Decimal("1000.00")
     assert statement.operations == ()
 
 
