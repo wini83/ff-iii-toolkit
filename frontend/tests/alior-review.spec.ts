@@ -59,6 +59,13 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   let uploads = 0;
   let expired = false;
   let balancesMatch = false;
+  let augustReads = 0;
+  let septemberReads = 0;
+  let comparisons = 0;
+  let releaseRetry = () => {};
+  const retryResponse = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
 
   await page.route(
     (url) => url.pathname.startsWith('/api/'),
@@ -85,6 +92,14 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
         expect(url.searchParams.get('account_id')).toBe('9');
         const month = url.searchParams.get('month');
         expect(['2026-08-01', '2026-09-01']).toContain(month);
+        if (month === '2026-08-01' && ++augustReads === 1) {
+          return route.fulfill({
+            status: 504,
+            json: { detail: 'Timed out checking the Firefly account.' }
+          });
+        }
+        const complete = month === '2026-09-01' && ++septemberReads > 1;
+        if (complete) await retryResponse;
         return route.fulfill({
           json: {
             currency: 'PLN',
@@ -93,7 +108,12 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                 ? [{ day: '2026-08-30', bank: '100.00', firefly: null, difference: null }]
                 : [
                     { day: '2026-09-01', bank: '80.00', firefly: '79.99', difference: '0.01' },
-                    { day: '2026-09-02', bank: '80.00', firefly: null, difference: null },
+                    {
+                      day: '2026-09-02',
+                      bank: '80.00',
+                      firefly: complete ? '80.00' : null,
+                      difference: complete ? '0.00' : null
+                    },
                     { day: '2026-09-03', bank: '80.00', firefly: '80.02', difference: '-0.02' },
                     { day: '2026-09-04', bank: '80.00', firefly: '80.00', difference: '0.00' }
                   ]
@@ -101,6 +121,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
         });
       }
       if (path === `${root}/${id}/comparison`) {
+        comparisons += 1;
         expect(route.request().method()).toBe('GET');
         if (!url.searchParams.has('account_id')) return route.fulfill({ json: { accounts } });
         expect(url.searchParams.get('account_id')).toBe('9');
@@ -275,6 +296,9 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   const differenceChart = dailyChart.getByRole('img', {
     name: 'Daily balance difference between Alior and Firefly'
   });
+  const retryBalances = dailyChart.getByRole('button', { name: 'Retry daily balances' });
+  await expect(dailyChart.getByText('Timed out checking the Firefly account.')).toBeVisible();
+  await retryBalances.click();
   await expect(balancesChart).toBeVisible();
   await expect(differenceChart).toHaveCount(0);
   await expect(dailyChart.getByText('August 2026')).toBeVisible();
@@ -303,6 +327,20 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(dailyChart.getByRole('row', { name: /2026-09-02.*Unavailable/ })).toBeVisible();
   await expect(dailyChart.getByRole('row', { name: /2026-09-03.*-0[.,]02/ })).toBeVisible();
   await expect(dailyChart.getByRole('row', { name: /2026-09-04.*0[.,]00$/ })).toBeVisible();
+  const comparisonsBeforeRetry = comparisons;
+  await retryBalances.click();
+  try {
+    await expect(retryBalances).toBeDisabled();
+    await expect(differenceChart).toBeVisible();
+    await expect(dailyChart.getByRole('row', { name: /2026-09-01.*79[.,]99/ })).toBeVisible();
+  } finally {
+    releaseRetry();
+  }
+  await expect(
+    dailyChart.getByRole('row', { name: /2026-09-02.*80[.,]00.*0[.,]00$/ })
+  ).toBeVisible();
+  await expect(retryBalances).toHaveCount(0);
+  expect(comparisons).toBe(comparisonsBeforeRetry);
   await dailyChart.getByText('Daily balance values').click();
   const balanceDetails = page.getByText('Balance details', { exact: true });
   const difference = page.getByRole('columnheader', { name: 'Difference (Alior − Firefly)' });

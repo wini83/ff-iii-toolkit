@@ -40,12 +40,13 @@
     signDisplay: 'exceptZero'
   });
 
-  let selectedMonth = $state<string>();
+  let selection = $state<{ month: string }>();
   const firstMonth = $derived(`${dateFrom.slice(0, 7)}-01`);
   const lastMonth = $derived(`${dateTo.slice(0, 7)}-01`);
-  const month = $derived(selectedMonth ?? firstMonth);
+  const month = $derived(selection?.month ?? firstMonth);
   let balances = $state<MonthlyBalances>();
   let error = $state('');
+  let loading = $state(true);
   let canvas = $state<HTMLCanvasElement>();
   let differenceCanvas = $state<HTMLCanvasElement>();
   const missingDays = $derived(balances?.days.filter((day) => day.firefly == null).length ?? 0);
@@ -53,21 +54,28 @@
   function changeMonth(offset: number) {
     const date = new Date(month);
     date.setUTCMonth(date.getUTCMonth() + offset);
-    selectedMonth = date.toISOString().slice(0, 10);
+    balances = undefined;
+    error = '';
+    selection = { month: date.toISOString().slice(0, 10) };
   }
 
   $effect(() => {
     const request = new AbortController();
-    balances = undefined;
-    error = '';
-    void getDailyBalances(previewId, accountId, month, request.signal)
+    loading = true;
+    void getDailyBalances(previewId, accountId, selection?.month ?? firstMonth, request.signal)
       .then((result) => {
-        if (!request.signal.aborted) balances = result;
+        if (!request.signal.aborted) {
+          balances = result;
+          error = '';
+        }
       })
       .catch((cause) => {
         if (!request.signal.aborted) {
           error = cause instanceof Error ? cause.message : 'Cannot load daily balances';
         }
+      })
+      .finally(() => {
+        if (!request.signal.aborted) loading = false;
       });
     return () => request.abort();
   });
@@ -214,7 +222,23 @@
 
   {#if error}
     <p class="text-warning text-sm" role="status">{error}</p>
-  {:else if balances}
+  {/if}
+  {#if error || missingDays}
+    <button
+      class="btn btn-xs"
+      type="button"
+      disabled={loading}
+      onclick={() => (selection = { month })}
+    >
+      Retry daily balances
+    </button>
+  {/if}
+  {#if loading}
+    <p class="text-base-content/70 text-sm" role="status">
+      {balances ? 'Refreshing daily balances…' : 'Loading daily balances…'}
+    </p>
+  {/if}
+  {#if balances}
     <div class="flex gap-4 text-xs" aria-hidden="true">
       <span class="flex items-center gap-1.5">
         <span class="border-primary w-5 border-t-2"></span>Alior
@@ -272,7 +296,5 @@
         </table>
       </div>
     </details>
-  {:else}
-    <p class="text-base-content/70 text-sm" role="status">Loading daily balances…</p>
   {/if}
 </section>

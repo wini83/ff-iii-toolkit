@@ -254,7 +254,10 @@ def test_last_statement_page_may_contain_only_notices(
         assert statement.closing_balance == Decimal("1047.66")
 
 
-def test_notices_page_with_offsetting_operations_and_no_frame_is_rejected():
+@pytest.mark.parametrize("amount_offset", [0, 10])
+def test_notices_page_with_offsetting_operations_and_no_frame_is_rejected(
+    amount_offset,
+):
     first = _statement_page(1, 2, [], closing="1 000,00")
     last = [
         _text(70, 810, "Nr wyciągu: 10"),
@@ -264,12 +267,12 @@ def test_notices_page_with_offsetting_operations_and_no_frame_is_rejected():
         _text(74, 680, "Komunikaty"),
         _text(71, 625, "2026.09.30"),
         _text(163, 625, "Przelew"),
-        _text(445, 625, "-50,00"),
-        _text(510, 625, "950,00"),
+        _text(445, 625 - amount_offset, "-50,00"),
+        _text(510, 625 - amount_offset, "950,00"),
         _text(71, 570, "2026.09.30"),
         _text(163, 570, "Zwrot"),
-        _text(445, 570, "+50,00"),
-        _text(510, 570, "1 000,00"),
+        _text(445, 570 - amount_offset, "+50,00"),
+        _text(510, 570 - amount_offset, "1 000,00"),
     ]
     with pytest.raises(
         AliorPdfParseError, match="Page 2: missing or invalid operations table frame"

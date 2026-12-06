@@ -142,6 +142,7 @@ def parse_pdf(
                     )
                     if frame is None:
                         assert notices_header is not None
+                        _validate_notices_columns(page, number)
                         page_header = notices_header
                     else:
                         page_header = _statement_header(page, frame[0])
@@ -327,12 +328,7 @@ def _page_operations(
 ) -> list[AliorOperation]:
     if number == 1 and _OPERATIONS_HEADER not in text.splitlines():
         raise AliorPdfParseError(number, "missing Alior operations header")
-    try:
-        words = page.extract_words()
-    except Exception:
-        raise AliorPdfParseError(
-            number, "cannot extract the operations table"
-        ) from None
+    words = _extract_words(page, number)
 
     top, bottom = frame
     rules = sorted(
@@ -359,10 +355,41 @@ def _page_operations(
     return [_operation(rows[index], number) for index in sorted(rows)]
 
 
-def _operation(words: list[dict], page: int) -> AliorOperation:
+def _extract_words(page: Page, number: int) -> list[dict]:
+    try:
+        return page.extract_words()
+    except Exception:
+        raise AliorPdfParseError(
+            number, "cannot extract the operations table"
+        ) from None
+
+
+def _validate_notices_columns(page: Page, number: int) -> None:
+    words = [
+        word
+        for word in _extract_words(page, number)
+        if _LEFT - 1 <= word["x0"] < _RIGHT
+    ]
+    dates, _, amounts, balances = map(_column_lines, _operation_columns(words))
+    # A missing frame can split a booking date from its amounts in extracted
+    # text. Detect the table's column signature independently of line alignment.
+    if (
+        any(re.fullmatch(_DATE, value) for value in dates)
+        and any(re.fullmatch(_MONEY, value) for value in amounts)
+        and any(re.fullmatch(_MONEY, value) for value in balances)
+    ):
+        raise AliorPdfParseError(number, "missing or invalid operations table frame")
+
+
+def _operation_columns(words: list[dict]) -> list[list[dict]]:
     columns: list[list[dict]] = [[], [], [], []]
     for word in words:
         columns[bisect_right(_COLUMN_STARTS, word["x0"])].append(word)
+    return columns
+
+
+def _operation(words: list[dict], page: int) -> AliorOperation:
+    columns = _operation_columns(words)
     dates, description, amounts, balances = map(_column_lines, columns)
     if not 1 <= len(dates) <= 2 or not description:
         raise AliorPdfParseError(page, "invalid operation dates or missing description")
