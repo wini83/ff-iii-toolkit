@@ -275,6 +275,21 @@ def test_transfer_uses_counterparty_on_correct_side_and_name_is_secondary(
             "Przedłużenie limitu w rachunku: 100.00",
             "exact_description",
         ),
+        (
+            f"PRZELEW EXPRESS ELIXIR {ACCOUNT_NUMBER} Jan Testowy Nowa Bankowość Mobilna Rata testowa",
+            "Rata testowa",
+            "exact_description",
+        ),
+        (
+            "OPŁATY I PROWIZJE Nowa Bankowość Mobilna Przelew Express Elixir",
+            "Opłaty i prowizje - Przelew Express Elixir",
+            "exact_description",
+        ),
+        (
+            "KAPITALIZACJA ODSETEK NEGACR:.46995 Odsetki od limitu: 0.47 Odsetki od debetu: 0.00",
+            "Odsetki od limitu: 0.47 Odsetki od debetu: 0.00",
+            "exact_description",
+        ),
     ],
 )
 def test_statement_metadata_does_not_hide_reference_or_title(
@@ -293,6 +308,51 @@ def test_different_municipal_reference_does_not_match():
         [transaction(description="AB000000000000000000002", amount=Decimal("18"))],
     )
     assert [row.status for row in rows] == ["missing", "extra"]
+
+
+def test_fragmented_domestic_title_surfaces_an_extra_copy():
+    bank = operation(
+        f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Jan Testowy Nowa Bankowość Mobilna Opłata SP n r 10",
+        "-355.50",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = transaction(id=10, description="Opłata SP nr 10", amount=Decimal("355.50"))
+    (row,) = compare([bank], [tx, replace(tx, id=11)])
+    assert (row.status, row.reason) == ("count_mismatch", "exact_description")
+    assert [entry.id for entry in row.firefly] == [10, 11]
+
+
+def test_unique_strong_titles_disambiguate_equal_amount_transfers():
+    titles = ["Prezent pierwszy", "Prezent drugi", "Prezent trzeci", "Podziękowanie"]
+    bank = [
+        operation(
+            f"PRZELEW P2P {ACCOUNT_NUMBER} Nadawca BLIK {title}",
+            "78.05",
+            counterparty=ACCOUNT_NUMBER,
+        )
+        for title in titles[:3]
+    ]
+    bank.append(
+        operation(
+            f"PRZELEW EXPRESS ELIXIR {OTHER_NUMBER} Nadawca Bankowość Internetowa {titles[3]}",
+            "78.05",
+            counterparty=OTHER_NUMBER,
+        )
+    )
+    imported = [
+        transaction(
+            id=index,
+            description=title,
+            amount=Decimal("78.05"),
+            source_account=SHOP,
+            destination_account=ASSET,
+        )
+        for index, title in enumerate(titles, start=10)
+    ]
+    rows = compare(bank, list(reversed(imported)))
+    assert [(row.status, row.reason, row.firefly[0].id) for row in rows] == [
+        ("confirmed", "exact_description", tx.id) for tx in imported
+    ]
 
 
 @pytest.mark.parametrize(

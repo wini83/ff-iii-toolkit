@@ -98,7 +98,7 @@ def _polish_account(value: str | None) -> str | None:
     )
 
 
-def _matches_p2p_title(statement_title: str, firefly_title: str) -> bool:
+def _matches_statement_title(statement_title: str, firefly_title: str) -> bool:
     """Accept extra word breaks inserted by PDF extraction."""
     statement_words = statement_title.split()
     firefly_words = firefly_title.split()
@@ -133,14 +133,13 @@ def _transfer_evidence(
         if (number := _polish_account(value))
     }
     bank_account = _polish_account(operation.counterparty_account)
-    title_match = False
-    if imported.kind == "other" and bank.operation_title:
-        firefly_title = normalize_title(tx.description)
-        title_match = (
-            _matches_p2p_title(bank.operation_title, firefly_title)
-            if bank.kind == "p2p"
-            else bank.operation_title == firefly_title
+    title_match = (
+        imported.kind == "other"
+        and bank.operation_title is not None
+        and _matches_statement_title(
+            bank.operation_title, normalize_title(tx.description)
         )
+    )
     # Alior may print a shared processing account for phone transfers. A
     # different IBAN on a Firefly contact does not rule out that transaction.
     if bank.kind == "p2p" and title_match:
@@ -203,7 +202,7 @@ def _evidence(
         )
     if firefly.kind == "other" and normalize_title(
         bank.operation_title or operation.description
-    ) == normalize_title(tx.description):
+    ) == normalize_title(firefly.operation_title or tx.description):
         return "exact_description"
     return "insufficient_evidence"
 
@@ -237,6 +236,32 @@ def _components(
                         seen.add(other)
                         queue.append(other)
         yield sorted(bank_ids), sorted(firefly_ids)
+
+
+def _booking_components(
+    edges: dict[int, dict[int, Evidence]],
+) -> Iterator[tuple[list[int], list[int], dict[int, dict[int, Evidence]]]]:
+    for bank_ids, firefly_ids in _components(edges):
+        strong = {
+            bank_id: {
+                tx_id: reason
+                for tx_id, reason in edges[bank_id].items()
+                if reason in _STRONG
+            }
+            for bank_id in bank_ids
+        }
+        strong_targets = {
+            tx_id for candidates in strong.values() for tx_id in candidates
+        }
+        # We can ignore weak cross-pairings only when every entry in the group
+        # already has one unique strong counterpart.
+        if len(bank_ids) == len(firefly_ids) == len(strong_targets) and all(
+            len(candidates) == 1 for candidates in strong.values()
+        ):
+            for bank_id, candidates in strong.items():
+                yield [bank_id], list(candidates), strong
+        else:
+            yield bank_ids, firefly_ids, edges
 
 
 def _classify(
@@ -332,11 +357,19 @@ def compare_alior_operations(
             if candidates:
                 edges[index] = candidates
 
-        for bank_ids, firefly_ids in _components(edges):
+        components = (
+            _booking_components(edges)
+            if phase == "booking"
+            else (
+                (bank_ids, firefly_ids, edges)
+                for bank_ids, firefly_ids in _components(edges)
+            )
+        )
+        for bank_ids, firefly_ids, component_edges in components:
             if phase == "booking" and not any(
                 evidence in _STRONG
                 for index in bank_ids
-                for evidence in edges[index].values()
+                for evidence in component_edges[index].values()
             ):
                 continue
             bank = [operations[index] for index in bank_ids]
@@ -345,7 +378,7 @@ def compare_alior_operations(
                     {
                         (operations[index].booking_date, live[tx_id][0].date)
                         for index in bank_ids
-                        for tx_id in edges[index]
+                        for tx_id in component_edges[index]
                     }
                 )
                 if shifted
@@ -354,7 +387,7 @@ def compare_alior_operations(
             status, reason = (
                 ("review", "date_difference")
                 if shifted
-                else _classify(bank_ids, firefly_ids, edges)
+                else _classify(bank_ids, firefly_ids, component_edges)
             )
             rows.append(
                 AliorOperationResult(
