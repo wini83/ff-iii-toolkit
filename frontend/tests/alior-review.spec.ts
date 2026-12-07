@@ -355,10 +355,21 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                 {
                   ...matchingCurrency,
                   bank: [repeated],
-                  firefly: [{ ...importedRepeat, id: 26 }],
+                  firefly: [{ ...importedRepeat, id: 33 }],
                   amount: repeated.amount,
                   status: 'balanced_group',
-                  reason: 'generic_blik'
+                  reason: 'generic_blik',
+                  proposals: {
+                    transaction_id: 33,
+                    page: 5,
+                    requires_blik_pair_confirmation: true,
+                    blik: { evidence: 'Payment domain: portal.utility.example', tag: 'blik_done' },
+                    counterparty: {
+                      evidence: 'Payment domain: portal.utility.example',
+                      creation_group: 'portal.utility.example',
+                      new_account_name: 'portal.utility.example'
+                    }
+                  }
                 },
                 {
                   ...matchingCurrency,
@@ -514,9 +525,9 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await balanceDetails.click();
 
   const cards = page.getByRole('article');
-  const attention = page.getByRole('button', { name: 'Needs attention (10)' });
+  const attention = page.getByRole('button', { name: 'Needs attention (11)' });
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
-  await expect(cards).toHaveCount(10);
+  await expect(cards).toHaveCount(11);
   await expect(cards.filter({ hasText: /Missing operation.*PDF page 4/ })).toHaveCount(1);
   const extra = cards.filter({ hasText: 'Extra operation' });
   await expect(extra.getByText('-20.00 PLN', { exact: true })).toBeVisible();
@@ -542,8 +553,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   });
   await expect(showAssigned).not.toBeChecked();
   await expect(existingAssignment).toHaveCount(0);
-  await page.getByRole('button', { name: 'Corrections (6)' }).click();
-  await expect(cards).toHaveCount(6);
+  await page.getByRole('button', { name: 'Corrections (7)' }).click();
+  await expect(cards).toHaveCount(7);
   const destination = page.getByRole('combobox', { name: 'Choose the destination account' });
   await expect(destination.getByRole('option', { name: 'EXAMPLE VENDING (#31)' })).toBeAttached();
   await expect(destination.getByRole('option', { name: 'Example Vending (#32)' })).toBeAttached();
@@ -579,8 +590,34 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(
     page.getByText('4 corrections selected. 2 new expense accounts for the selected transactions.')
   ).toBeVisible();
+  const manualBlik = cards.filter({
+    has: page.getByRole('heading', { name: 'Proposed corrections for Firefly #33' })
+  });
+  const confirmPair = manualBlik.getByRole('checkbox', {
+    name: 'Confirm these entries are the same BLIK payment'
+  });
+  const enrich = manualBlik.getByRole('checkbox', { name: 'Enrich BLIK transaction' });
+  const assign = manualBlik.getByRole('checkbox', {
+    name: 'Create expense account “portal.utility.example”'
+  });
+  await expect(confirmPair).not.toBeChecked();
+  await expect(enrich).toBeDisabled();
+  await expect(assign).toBeDisabled();
+  await confirmPair.check();
+  await expect(enrich).not.toBeChecked();
+  await expect(assign).not.toBeChecked();
+  await enrich.check();
+  await assign.check();
+  await expect(
+    page.getByText('6 corrections selected. 3 new expense accounts for the selected transactions.')
+  ).toBeVisible();
+  await confirmPair.uncheck();
+  await expect(enrich).not.toBeChecked();
+  await expect(assign).not.toBeChecked();
+  await expect(enrich).toBeDisabled();
+  await expect(assign).toBeDisabled();
   await showAssigned.check();
-  await expect(page.getByRole('button', { name: 'Corrections (7)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Corrections (8)' })).toBeVisible();
   await expect(existingAssignment).toBeVisible();
   await expect(
     page.getByText('The transaction already has a different counterparty.')

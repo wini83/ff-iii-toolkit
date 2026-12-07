@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import * as api from '#lib/api/alior-review.js';
@@ -110,6 +110,7 @@
   let page = $state(1);
   let showExistingAssignments = $state(false);
   const selections = new SvelteMap<string, true | number>();
+  const confirmedBlikPairs = new SvelteSet<number>();
 
   const expired = $derived(unavailable || (statement && Date.parse(statement.expires_at) <= now));
   const comparison = $derived(review?.comparison);
@@ -219,13 +220,25 @@
     else selections.delete(key);
   }
 
+  function confirmBlikPair(id: number, checked: boolean) {
+    if (checked) {
+      confirmedBlikPairs.add(id);
+    } else {
+      confirmedBlikPairs.delete(id);
+      selections.delete(`blik:${id}`);
+      selections.delete(`account:${id}`);
+    }
+  }
+
   function selectDefaults(operations: api.OperationResult[]) {
     selections.clear();
+    confirmedBlikPairs.clear();
     for (const { proposals } of operations) {
       if (!proposals) continue;
       const { transaction_id: id, blik, mcc, counterparty } = proposals;
-      if (blik && !blik.manual_reason) selections.set(`blik:${id}`, true);
       if (mcc && !mcc.conflicting_tags?.length) selections.set(`mcc:${id}`, true);
+      if (proposals.requires_blik_pair_confirmation) continue;
+      if (blik && !blik.manual_reason) selections.set(`blik:${id}`, true);
       if (
         !counterparty ||
         counterparty.has_existing_assignment ||
@@ -264,6 +277,7 @@
 
   function resetResults() {
     selections.clear();
+    confirmedBlikPairs.clear();
     confirmedTransfers.clear();
     review = null;
     filter = 'attention';
@@ -907,6 +921,9 @@
               {/if}
               {#if row.proposals && (row.proposals.blik || row.proposals.mcc || counterparty)}
                 {@const proposal = row.proposals}
+                {@const awaitingBlikConfirmation =
+                  proposal.requires_blik_pair_confirmation &&
+                  !confirmedBlikPairs.has(proposal.transaction_id)}
                 <section
                   class="border-base-300 space-y-3 border-t pt-3"
                   aria-label="Proposed corrections"
@@ -914,6 +931,18 @@
                   <h5 class="text-sm font-semibold">
                     Proposed corrections for Firefly #{proposal.transaction_id}
                   </h5>
+                  {#if proposal.requires_blik_pair_confirmation}
+                    <label class="flex items-center gap-2 text-sm font-medium">
+                      <input
+                        type="checkbox"
+                        class="checkbox checkbox-sm"
+                        checked={confirmedBlikPairs.has(proposal.transaction_id)}
+                        onchange={(event) =>
+                          confirmBlikPair(proposal.transaction_id, event.currentTarget.checked)}
+                      />
+                      Confirm these entries are the same BLIK payment
+                    </label>
+                  {/if}
                   {#if proposal.blik}
                     {@const blik = proposal.blik}
                     {@const key = `blik:${proposal.transaction_id}`}
@@ -926,6 +955,7 @@
                           <input
                             type="checkbox"
                             class="checkbox checkbox-sm"
+                            disabled={awaitingBlikConfirmation}
                             checked={selections.has(key)}
                             onchange={(event) => selectProposal(key, event.currentTarget.checked)}
                           />
@@ -983,6 +1013,7 @@
                             Choose the destination account
                             <select
                               class="select select-sm max-w-full"
+                              disabled={awaitingBlikConfirmation}
                               value={selections.get(key) ?? ''}
                               onchange={(event) => chooseAccount(key, event.currentTarget.value)}
                             >
@@ -1013,6 +1044,7 @@
                           <input
                             type="checkbox"
                             class="checkbox checkbox-sm"
+                            disabled={awaitingBlikConfirmation}
                             checked={selections.has(key)}
                             onchange={(event) => selectProposal(key, event.currentTarget.checked)}
                           />

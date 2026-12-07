@@ -520,9 +520,22 @@ def add_alior_proposals(
             )
             or (row.reason == "generic_blik" and (same_domain or blik_recipient))
         )
+        confirm_blik_pair = (
+            not strong_pair
+            and row.status == "balanced_group"
+            and row.reason == "generic_blik"
+            and evidence.kind == imported.kind == "blik_online"
+            and evidence.payment_domain is not None
+            and evidence.blik_recipient_details is not None
+            and imported.payment_domain is None
+            and imported.payment_reference is None
+            and TxTag.blik_done not in tx.tags
+            and tx.type.value == "withdrawal"
+            and bank.booking_date == tx.date
+        )
         manual_reason = (
             None
-            if strong_pair
+            if strong_pair or confirm_blik_pair
             else "Verify which Firefly transaction matches this evidence."
         )
         if row.reason == "date_difference":
@@ -578,6 +591,8 @@ def add_alior_proposals(
             row.proposals = AliorTransactionProposals(
                 transaction_id=tx.id,
                 page=bank.page,
+                requires_blik_pair_confirmation=confirm_blik_pair
+                and manual_reason is None,
                 blik=blik,
                 mcc=mcc,
                 counterparty=counterparty,

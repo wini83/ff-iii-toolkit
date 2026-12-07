@@ -117,6 +117,7 @@ class AliorCounterpartyProposal(BaseModel):
 class AliorTransactionProposals(BaseModel):
     transaction_id: int
     page: int
+    requires_blik_pair_confirmation: bool = False
     blik: AliorBlikProposal | None = None
     mcc: AliorMccProposal | None = None
     counterparty: AliorCounterpartyProposal | None = None
