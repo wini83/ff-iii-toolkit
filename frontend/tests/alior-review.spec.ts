@@ -69,6 +69,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   let augustReads = 0;
   let septemberReads = 0;
   let comparisons = 0;
+  const transferActions: Array<'convert' | 'mark'> = [];
   let releaseRetry = () => {};
   const retryResponse = new Promise<void>((resolve) => {
     releaseRetry = resolve;
@@ -137,6 +138,20 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   ]
           }
         });
+      }
+      if (path === `${root}/${id}/own-transfers`) {
+        expect(route.request().method()).toBe('POST');
+        const action = route.request().postDataJSON();
+        expect(action.keep_id).toBe(28);
+        if (action.duplicate_id) {
+          expect(transferActions).toEqual(['convert']);
+          expect(action.duplicate_id).toBe(29);
+          transferActions.push('mark');
+        } else {
+          expect(transferActions).toEqual([]);
+          transferActions.push('convert');
+        }
+        return route.fulfill({ json: { kept_id: 28, marked_id: action.duplicate_id ?? null } });
       }
       if (path === `${root}/${id}/comparison`) {
         comparisons += 1;
@@ -369,7 +384,35 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   ],
                   amount: transfer.amount,
                   status: 'count_mismatch',
-                  reason: 'transfer_reference'
+                  reason: 'transfer_reference',
+                  own_transfer: {
+                    operation_key: 'transfer-key',
+                    revision: 'transfer-revision',
+                    source: { id: 9, name: 'Alior', number_suffix: '1111' },
+                    destination: { id: 12, name: 'Credit card', number_suffix: '2222' },
+                    candidates: [
+                      {
+                        id: 28,
+                        date: transfer.booking_date,
+                        description: 'First import',
+                        type: transferActions.includes('convert') ? 'transfer' : 'withdrawal',
+                        verified_transfer: transferActions.includes('convert'),
+                        reconciled: false,
+                        marked_duplicate: false,
+                        evidence: 'Same transfer reference.'
+                      },
+                      {
+                        id: 29,
+                        date: transfer.booking_date,
+                        description: 'Second import',
+                        type: 'deposit',
+                        verified_transfer: false,
+                        reconciled: false,
+                        marked_duplicate: transferActions.includes('mark'),
+                        evidence: 'Same transfer reference.'
+                      }
+                    ]
+                  }
                 }
               ],
               skipped_multipart: 0,
@@ -499,8 +542,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   });
   await expect(showAssigned).not.toBeChecked();
   await expect(existingAssignment).toHaveCount(0);
-  await page.getByRole('button', { name: 'Corrections (5)' }).click();
-  await expect(cards).toHaveCount(5);
+  await page.getByRole('button', { name: 'Corrections (6)' }).click();
+  await expect(cards).toHaveCount(6);
   const destination = page.getByRole('combobox', { name: 'Choose the destination account' });
   await expect(destination.getByRole('option', { name: 'EXAMPLE VENDING (#31)' })).toBeAttached();
   await expect(destination.getByRole('option', { name: 'Example Vending (#32)' })).toBeAttached();
@@ -537,7 +580,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     page.getByText('4 corrections selected. 2 new expense accounts for the selected transactions.')
   ).toBeVisible();
   await showAssigned.check();
-  await expect(page.getByRole('button', { name: 'Corrections (6)' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Corrections (7)' })).toBeVisible();
   await expect(existingAssignment).toBeVisible();
   await expect(
     page.getByText('The transaction already has a different counterparty.')
@@ -606,6 +649,24 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     cardSources.nth(1).boundingBox()
   ]);
   expect(firefly!.y).toBeGreaterThan(alior!.y);
+
+  await attention.click();
+  const ownTransfer = page.getByRole('region', { name: 'Own-account transfer' });
+  await expect(ownTransfer).toContainText('Alior (•••• 1111) → Credit card (•••• 2222)');
+  await expect(ownTransfer.getByRole('button', { name: 'Mark #29 as duplicate' })).toHaveCount(0);
+  await ownTransfer.getByRole('combobox', { name: 'Firefly entry to keep' }).selectOption('28');
+  await ownTransfer.getByRole('button', { name: 'Convert to transfer' }).click();
+  await expect(page.getByText('Verified transfer #28.')).toBeVisible();
+  const transferChoice = ownTransfer.getByRole('combobox', { name: 'Firefly entry to keep' });
+  await expect(transferChoice).toHaveValue('28');
+  await transferChoice.selectOption('');
+  await expect(ownTransfer.getByRole('button', { name: 'Mark #29 as duplicate' })).toHaveCount(0);
+  await transferChoice.selectOption('28');
+  await ownTransfer.getByRole('button', { name: 'Mark #29 as duplicate' }).click();
+  await expect(
+    ownTransfer.getByText('This entry still affects the balance.', { exact: false })
+  ).toBeVisible();
+  expect(transferActions).toEqual(['convert', 'mark']);
 
   balancesMatch = true;
   await page.reload();

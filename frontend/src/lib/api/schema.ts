@@ -585,6 +585,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/reconciliation/alior/previews/{preview_id}/own-transfers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Repair Own Transfer */
+    post: operations['repair_own_transfer_api_reconciliation_alior_previews__preview_id__own_transfers_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/statement-counterparties/accounts': {
     parameters: {
       query?: never;
@@ -1351,6 +1368,7 @@ export interface components {
       proposals?: components['schemas']['AliorTransactionProposals'] | null;
       /** Proposal Review */
       proposal_review?: string | null;
+      own_transfer?: components['schemas']['AliorOwnTransfer'] | null;
     };
     /** AliorOperationsComparison */
     AliorOperationsComparison: {
@@ -1362,6 +1380,19 @@ export interface components {
       skipped_invalid: number;
       /** Excluded Foreign Transfers */
       excluded_foreign_transfers: number;
+    };
+    /** AliorOwnTransfer */
+    AliorOwnTransfer: {
+      /** Operation Key */
+      operation_key: string;
+      /** Revision */
+      revision: string;
+      source: components['schemas']['AliorTransferAccount'];
+      destination: components['schemas']['AliorTransferAccount'];
+      /** Candidates */
+      candidates: components['schemas']['AliorTransferCandidate'][];
+      /** Manual Reason */
+      manual_reason?: string | null;
     };
     /** AliorReview */
     AliorReview: {
@@ -1384,6 +1415,42 @@ export interface components {
       blik?: components['schemas']['AliorBlikProposal'] | null;
       mcc?: components['schemas']['AliorMccProposal'] | null;
       counterparty?: components['schemas']['AliorCounterpartyProposal'] | null;
+    };
+    /** AliorTransferAccount */
+    AliorTransferAccount: {
+      /** Id */
+      id: number;
+      /** Name */
+      name: string;
+      /** Number Suffix */
+      number_suffix: string;
+    };
+    /** AliorTransferCandidate */
+    AliorTransferCandidate: {
+      /** Id */
+      id: number;
+      /** Revision */
+      revision: string;
+      /**
+       * Date
+       * Format: date
+       */
+      date: string;
+      /** Description */
+      description: string;
+      type: components['schemas']['TxType'];
+      /** Source */
+      source: string | null;
+      /** Destination */
+      destination: string | null;
+      /** Verified Transfer */
+      verified_transfer: boolean;
+      /** Marked Duplicate */
+      marked_duplicate: boolean;
+      /** Reconciled */
+      reconciled: boolean | null;
+      /** Evidence */
+      evidence: string;
     };
     /** AllegroMatchResponse */
     AllegroMatchResponse: {
@@ -2202,6 +2269,26 @@ export interface components {
        * @default 0
        */
       excess_count: number;
+    };
+    /** OwnTransferAction */
+    OwnTransferAction: {
+      /** Account Id */
+      account_id: number;
+      /** Operation Key */
+      operation_key: string;
+      /** Revision */
+      revision: string;
+      /** Keep Id */
+      keep_id: number;
+      /** Duplicate Id */
+      duplicate_id?: number | null;
+    };
+    /** OwnTransferResult */
+    OwnTransferResult: {
+      /** Kept Id */
+      kept_id: number;
+      /** Marked Id */
+      marked_id?: number | null;
     };
     /** ProviderAmountMetricsResponse */
     ProviderAmountMetricsResponse: {
@@ -4199,6 +4286,43 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['AliorReview'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  repair_own_transfer_api_reconciliation_alior_previews__preview_id__own_transfers_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['OwnTransferAction'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OwnTransferResult'];
         };
       };
       /** @description Validation Error */
