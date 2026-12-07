@@ -1381,6 +1381,11 @@ export interface components {
       transaction_id: number;
       /** Page */
       page: number;
+      /**
+       * Requires Blik Pair Confirmation
+       * @default false
+       */
+      requires_blik_pair_confirmation: boolean;
       blik?: components['schemas']['AliorBlikProposal'] | null;
       mcc?: components['schemas']['AliorMccProposal'] | null;
       counterparty?: components['schemas']['AliorCounterpartyProposal'] | null;

@@ -312,6 +312,53 @@ def test_unreferenced_or_conflicting_blik_domains_are_manual():
     assert conflict.proposals.counterparty.creation_group is None
 
 
+def test_generic_online_blik_with_statement_merchant_requires_explicit_pair_confirmation():
+    domain = "portal.utility.example"
+    bank = operation(
+        f"{BLIK} {ACCOUNT_NUMBER} Payment Processor Example Street 12 "
+        f"BLIK /OPT/X///// XX1234567890XX#P.12345 67.00001.26##{domain} WEB_PURCHASE",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    current = payment(description=BLIK)
+    (row,) = propose([bank], [current])
+
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    proposal = row.proposals
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.manual_reason is None
+    assert f"##{domain}" in proposal.blik.description
+    assert proposal.blik.tag == "blik_done"
+    assert proposal.counterparty.new_account_name == domain
+
+    account = SimplifiedAccount(21, domain, "expense", active=True)
+    (known,) = propose([bank], [current], [account])
+    assert known.proposals.requires_blik_pair_confirmation
+    assert [candidate.id for candidate in known.proposals.counterparty.candidates] == [
+        account.id
+    ]
+    assert known.proposals.counterparty.new_account_name is None
+
+    (assigned,) = propose([bank], [replace(current, destination_account=SHOP)])
+    assert assigned.proposals.requires_blik_pair_confirmation
+    assert assigned.proposals.counterparty.has_existing_assignment
+    assert assigned.proposals.counterparty.manual_reason
+    assert assigned.proposals.counterparty.new_account_name is None
+
+    (ambiguous,) = propose([bank, bank], [current, replace(current, id=22)])
+    assert ambiguous.proposals is None
+    assert ambiguous.proposal_review
+
+    for ineligible in (
+        replace(current, description=f"{BLIK} ##another.example"),
+        replace(current, description=f"{BLIK} BPID:AB12"),
+        replace(current, transaction_journal_id=None),
+    ):
+        (unverified,) = propose([bank], [ineligible])
+        assert not unverified.proposals.requires_blik_pair_confirmation
+        assert unverified.proposals.blik.manual_reason
+        assert unverified.proposals.counterparty.new_account_name is None
+
+
 def test_distinct_pairs_at_the_same_merchant_share_one_new_account():
     rows = propose(
         [card_bank("ESUS"), replace(card_bank("ESUS"), amount=Decimal("-9"))],
