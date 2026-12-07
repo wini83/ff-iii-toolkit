@@ -8,6 +8,8 @@ export type OperationResult = components['schemas']['AliorOperationResult'];
 export type BalanceValue = components['schemas']['BalanceValue'];
 export type BalanceIssue = components['schemas']['BalanceComparison']['issues'][number];
 export type MonthlyBalances = components['schemas']['MonthlyBalances'];
+export type OwnTransfer = components['schemas']['AliorOwnTransfer'];
+export type OwnTransferAction = components['schemas']['OwnTransferAction'];
 
 export async function uploadStatement(file: File): Promise<StatementPreview> {
   const form = new FormData();
@@ -72,5 +74,18 @@ export async function getDailyBalances(
   );
   if (!response.ok || !data)
     throw normalizeApiError(error, 'Cannot load daily balances', response.status);
+  return data;
+}
+
+export async function repairOwnTransfer(previewId: string, action: OwnTransferAction) {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.POST('/api/reconciliation/alior/previews/{preview_id}/own-transfers', {
+      params: { path: { preview_id: previewId } },
+      body: action,
+      headers
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot verify the transfer repair', response.status);
   return data;
 }
