@@ -1,6 +1,7 @@
 from dataclasses import replace
 from decimal import Decimal
 
+import pytest
 from ff_iii_luciferin.domain.models import SimplifiedAccount
 
 from services.reconciliation.alior_proposals import add_alior_proposals
@@ -371,8 +372,8 @@ def test_distinct_pairs_at_the_same_merchant_share_one_new_account():
     )
     counterparty = [row.proposals.counterparty for row in rows]
     assert len(counterparty) == 2
-    assert {item.new_account_name for item in counterparty} == {"esus"}
-    assert {item.creation_group for item in counterparty} == {"esus"}
+    assert {item.new_account_name for item in counterparty} == {"ESUS"}
+    assert {item.creation_group for item in counterparty} == {"ESUS"}
     assert all(item.manual_reason is None for item in counterparty)
 
 
@@ -438,7 +439,7 @@ def test_incomplete_card_company_name_offers_a_short_name_for_confirmation():
     (row,) = propose([bank], [current])
     proposal = row.proposals.counterparty
     assert "name appears incomplete" in proposal.manual_reason
-    assert proposal.new_account_name == "example climb"
+    assert proposal.new_account_name == "EXAMPLE CLIMB"
     assert proposal.requires_name_confirmation
 
     legal_name = SimplifiedAccount(
@@ -463,40 +464,25 @@ def test_incomplete_card_company_name_offers_a_short_name_for_confirmation():
     assert blocked.proposals.counterparty.new_account_name is None
 
 
-def test_spotify_card_reference_offers_the_merchant_account_for_confirmation():
-    merchant = "Spotify T72Q51B64R"
+@pytest.mark.parametrize(
+    ("merchant", "mcc"),
+    [("Google GOOGLE*ONE 23M", "7372"), ("Spotify T72Q51B64R", "5815")],
+)
+def test_new_card_account_uses_the_casing_from_the_pdf(merchant, mcc):
     bank = card_bank(merchant)
-    bank = replace(bank, description=bank.description.replace("5814", "5815"))
-    current = card_imported(merchant, destination_account=PLACEHOLDER)
-    lower = SimplifiedAccount(21, "spotify", "expense", active=True)
-    upper = SimplifiedAccount(22, "SPOTIFY", "expense", active=True)
+    bank = replace(bank, description=bank.description.replace("5814", mcc))
+    current = card_imported(merchant.lower(), destination_account=PLACEHOLDER)
 
-    (row,) = propose([bank], [current], [lower, upper])
+    (row,) = propose([bank], [current])
+
     assert row.status == "confirmed"
-    assert row.proposals.mcc.tag == "mcc-5815"
+    assert row.proposals.mcc.tag == f"mcc-{mcc}"
     proposal = row.proposals.counterparty
-    assert proposal.requires_name_confirmation
-    assert proposal.allows_candidate_choice
-    assert proposal.preferred_account_id is None
-    assert proposal.new_account_name is None
-    assert [candidate.id for candidate in proposal.candidates] == [21, 22]
-
-    (new,) = propose([bank], [current])
-    proposal = new.proposals.counterparty
-    assert proposal.new_account_name == "Spotify"
-    assert proposal.requires_name_confirmation
-
-    (inactive,) = propose([bank], [current], [replace(lower, active=False)])
-    proposal = inactive.proposals.counterparty
-    assert proposal.new_account_name is None
-    assert "inactive" in proposal.manual_reason
-
-    other_merchant = merchant.replace("Spotify", "Other Merchant")
-    (other,) = propose(
-        [card_bank(other_merchant)],
-        [card_imported(other_merchant, destination_account=PLACEHOLDER)],
-    )
-    assert other.proposals.counterparty.new_account_name == other_merchant.casefold()
+    assert proposal.new_account_name == merchant
+    assert proposal.creation_group == merchant
+    assert proposal.manual_reason is None
+    assert not proposal.requires_name_confirmation
+    assert f"Counterparty: {merchant}" in proposal.evidence
 
 
 def test_inactive_account_with_full_card_statement_name_blocks_creation():
@@ -541,7 +527,7 @@ def test_p2p_placeholder_can_be_replaced_after_explicit_confirmation_of_one_pair
     proposal = row.proposals.counterparty
     assert proposal.manual_reason is None
     assert proposal.requires_pair_confirmation
-    assert proposal.new_account_name == "example recipient"
+    assert proposal.new_account_name == "Example Recipient"
     assert ACCOUNT_NUMBER not in proposal.evidence
 
     account = SimplifiedAccount(21, "Example Recipient", "expense", active=True)

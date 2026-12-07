@@ -112,7 +112,9 @@ def test_p2p_extracts_counterparty_from_structured_details():
         "PRZELEW P2P\n11 2222 3333 4444 5555 6666 7777 Jan Testowy BLIK\n"
         "Przelew na telefon BLIK"
     )
-    assert evidence == AliorDescriptionEvidence("p2p", counterparty_name="jan testowy")
+    assert evidence == AliorDescriptionEvidence(
+        "p2p", counterparty_name="jan testowy", counterparty_display_name="Jan Testowy"
+    )
 
 
 @pytest.mark.parametrize("title", ["Przelew P2P", "Przelew na telefon BLIK"])
@@ -145,6 +147,7 @@ def test_domestic_transfer_extracts_name_until_the_banking_channel():
     assert evidence == AliorDescriptionEvidence(
         "domestic_transfer",
         counterparty_name="miasto testowe przedszkole nr 99 chatka testowa",
+        counterparty_display_name="Miasto Testowe Przedszkole nr 99 Chatka Testowa",
         operation_title="jan testowy ul. przykładowa 1",
     )
 

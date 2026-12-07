@@ -265,9 +265,9 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                     transaction_id: 32,
                     page: 5,
                     counterparty: {
-                      evidence: 'Counterparty: example climb sp. z12345',
-                      creation_group: 'example climb',
-                      new_account_name: 'example climb',
+                      evidence: 'Counterparty: Example Climb sp. z12345',
+                      creation_group: 'Example Climb',
+                      new_account_name: 'Example Climb',
                       requires_name_confirmation: true,
                       manual_reason:
                         'The statement merchant name appears incomplete. Confirm the account name.'
@@ -332,9 +332,9 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                     transaction_id: 27,
                     page: 5,
                     counterparty: {
-                      evidence: 'Counterparty: example recipient',
-                      creation_group: 'example recipient',
-                      new_account_name: 'example recipient',
+                      evidence: 'Counterparty: Example Recipient',
+                      creation_group: 'Example Recipient',
+                      new_account_name: 'Example Recipient',
                       requires_pair_confirmation: true
                     }
                   }
@@ -608,7 +608,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     page.getByText('5 corrections selected. 1 new expense account for the selected transactions.')
   ).toBeVisible();
   const confirmName = page.getByRole('checkbox', {
-    name: 'Create expense account “example climb”'
+    name: 'Create expense account “Example Climb”'
   });
   await expect(confirmName).not.toBeChecked();
   await confirmName.check();
@@ -694,7 +694,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     'https://firefly.example/ledger/transactions/show/27'
   );
   const confirmPhoneTransfer = cards.getByRole('checkbox', {
-    name: 'Create expense account “example recipient”'
+    name: 'Create expense account “Example Recipient”'
   });
   await expect(confirmPhoneTransfer).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Apply selected corrections' })).toHaveCount(0);

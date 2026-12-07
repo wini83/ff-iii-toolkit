@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from typing import Literal
 
 _CARD_HEADER = re.compile(
-    r"^transakcja kartą (?:debetową(?: z cashback)?|kredytową)(?=[ ,]|$)"
+    r"^transakcja kartą (?:debetową(?: z cashback)?|kredytową)(?=[ ,]|$)", re.IGNORECASE
 )
 _CARD_DETAILS = re.compile(
     r"(?<!\w)[0-9]{4} [x*]{4} [x*]{4} [0-9]{4}(?!\w)"
-    r"|\b(?:data transakcji|kwota w walucie rozliczeniowej|kod mcc) *:"
+    r"|\b(?:data transakcji|kwota w walucie rozliczeniowej|kod mcc) *:",
+    re.IGNORECASE,
 )
-_CARD_MCC = re.compile(r"\bkod mcc *: *([0-9]{4})(?= |$)")
+_CARD_MCC = re.compile(r"\bkod mcc *: *([0-9]{4})(?= |$)", re.IGNORECASE)
 _BLIK_HEADERS = (
     "blik - płatność w internecie",
     "płatność blik w internecie",
@@ -26,7 +27,9 @@ _GENERIC_BLIK_TITLES = {
     "płatność blik w sklepie",
     "płatność blik w terminalu",
 }
-_ACCOUNT_PREFIX = re.compile(r"^(?:pl *)?(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6}) +")
+_ACCOUNT_PREFIX = re.compile(
+    r"^(?:pl *)?(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6}) +", re.IGNORECASE
+)
 _DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}"
 _BLIK_DOMAIN = re.compile(rf"(?:^|## *)({_DOMAIN})(?=[ /]|$)")
 _BLIK_REFERENCE = re.compile(
@@ -50,15 +53,19 @@ _BLIK_CASHBACK_HEADER = re.compile(r"^blik - wypłata przez terminal(?= |$)")
 _BLIK_CASHBACK_REFERENCE = re.compile(
     r"(?<!\w)([0-9]+) *; *płatność blik z cashbac *k *; *obciążenie\b"
 )
-_P2P_HEADER = re.compile(r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)")
-_P2P_DETAILS = re.compile(r"^(.+?) +blik +(.+)$")
+_P2P_HEADER = re.compile(
+    r"^(?:przelew p2p|przelew na telefon blik)(?=[ ;]|$)", re.IGNORECASE
+)
+_P2P_DETAILS = re.compile(r"^(.+?) +blik +(.+)$", re.IGNORECASE)
 _GENERIC_P2P_TITLES = {"przelew p2p", "przelew na telefon blik"}
 _DOMESTIC_TRANSFER_HEADER = re.compile(
     r"^(?:przelew (?:krajowy|własny|w ramach banku na rach obcy)"
-    r"|przelew express elixir|zlecenie stałe|spłata kredytu)(?=[ ;]|$)"
+    r"|przelew express elixir|zlecenie stałe|spłata kredytu)(?=[ ;]|$)",
+    re.IGNORECASE,
 )
 _DOMESTIC_TRANSFER_COUNTERPARTY = re.compile(
-    r"^(.+?) +(?:nowa bankowość mobilna|(?:nowa )?bankowość internetowa)(?: +(.+)|$)"
+    r"^(.+?) +(?:nowa bankowość mobilna|(?:nowa )?bankowość internetowa)(?: +(.+)|$)",
+    re.IGNORECASE,
 )
 _OBA_REFERENCE = r"oba[a-z0-9]{14}"
 _REVOLUT_TOPUP = re.compile(rf"(?:oba topup from .+ )?({_OBA_REFERENCE})")
@@ -96,6 +103,7 @@ class AliorDescriptionEvidence:
     blik_recipient_details: str | None = None
     payment_reference: str | None = None
     counterparty_name: str | None = None
+    counterparty_display_name: str | None = None
     payment_reference_kind: Literal["bpid", "order", "refund", "cashback"] | None = None
     operation_title: str | None = None
     municipal_reference: str | None = None
@@ -104,9 +112,10 @@ class AliorDescriptionEvidence:
 
 def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
     """Extract evidence without treating a category label as a merchant or a match."""
-    title = " ".join(unicodedata.normalize("NFKC", description).casefold().split())
-    if card := _CARD_HEADER.match(title):
-        details = title[card.end() :].strip()
+    display_title = " ".join(unicodedata.normalize("NFKC", description).split())
+    title = display_title.casefold()
+    if card := _CARD_HEADER.match(display_title):
+        details = display_title[card.end() :].strip()
         # Imported titles use a comma before the merchant. PDF descriptions
         # put the masked card or another metadata label after the merchant.
         marker = _CARD_DETAILS.search(details)
@@ -116,9 +125,11 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
             details = details[: marker.start()]
         elif not details.startswith(","):
             return AliorDescriptionEvidence("card")
+        merchant = details.strip(" ,")
         return AliorDescriptionEvidence(
             "card",
-            card_merchant=details.strip(" ,") or None,
+            card_merchant=merchant.casefold() or None,
+            counterparty_display_name=merchant or None,
             merchant_category_code=codes.pop() if len(codes) == 1 else None,
         )
 
@@ -150,29 +161,32 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
             payment_reference_kind="cashback",
         )
 
-    if p2p := _P2P_HEADER.match(title):
-        details = _details_after_account(title[p2p.end() :], _P2P_DETAILS)
+    if p2p := _P2P_HEADER.match(display_title):
+        details = _details_after_account(display_title[p2p.end() :], _P2P_DETAILS)
         if details:
+            operation_title = details[2].casefold()
             return AliorDescriptionEvidence(
                 "p2p",
-                counterparty_name=details[1],
-                operation_title=details[2]
-                if details[2] not in _GENERIC_P2P_TITLES
+                counterparty_name=details[1].casefold(),
+                counterparty_display_name=details[1],
+                operation_title=operation_title
+                if operation_title not in _GENERIC_P2P_TITLES
                 else None,
             )
         return AliorDescriptionEvidence("p2p")
 
-    if domestic_transfer := _DOMESTIC_TRANSFER_HEADER.match(title):
+    if domestic_transfer := _DOMESTIC_TRANSFER_HEADER.match(display_title):
         details = _details_after_account(
-            title[domestic_transfer.end() :], _DOMESTIC_TRANSFER_COUNTERPARTY
+            display_title[domestic_transfer.end() :], _DOMESTIC_TRANSFER_COUNTERPARTY
         )
-        operation_title = details[2] if details else None
+        operation_title = details[2].casefold() if details and details[2] else None
         reference = re.fullmatch(
             _OBA_REFERENCE, (operation_title or "").replace(" ", "")
         )
         return AliorDescriptionEvidence(
             "domestic_transfer",
-            counterparty_name=details[1] if details else None,
+            counterparty_name=details[1].casefold() if details else None,
+            counterparty_display_name=details[1] if details else None,
             operation_title=operation_title,
             transfer_reference=reference[0] if reference else None,
         )
