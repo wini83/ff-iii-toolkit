@@ -37,6 +37,25 @@ def test_card_without_a_clear_merchant_boundary():
     assert evidence == AliorDescriptionEvidence("card")
 
 
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        ("Kod MCC : 5812", "5812"),
+        ("Kod MCC: 0051", "0051"),
+        ("Kod MCC: 5812 Kod MCC: 5812", "5812"),
+        ("Kod MCC: 5812 Kod MCC: 7997", None),
+        ("Kod MCC: 58123", None),
+        ("Kod MCC: 5812-7997", None),
+        ("Informacje dodatkowe: 5812", None),
+    ],
+)
+def test_extracts_only_an_unambiguous_labelled_card_mcc(details, expected):
+    evidence = normalize_alior_description(
+        f"TRANSAKCJA KARTĄ DEBETOWĄ Example Shop 1111 XXXX XXXX 9999 {details}"
+    )
+    assert evidence.merchant_category_code == expected
+
+
 def test_blik_domain_and_reference_are_separate_from_transaction_type():
     statement = normalize_alior_description(
         "BLIK - PŁATNOŚĆ W INTERNECIE\n"
@@ -49,10 +68,24 @@ def test_blik_domain_and_reference_are_separate_from_transaction_type():
     assert statement == AliorDescriptionEvidence(
         "blik_online",
         payment_domain="sinsay.com",
+        blik_recipient_details="sinsay.com 00-000",
         payment_reference="xx0000000000xx#1234 56",
         payment_reference_kind="order",
     )
     assert firefly == AliorDescriptionEvidence("blik_online")
+
+
+@pytest.mark.parametrize("last_segment", ["456789abcdef", "456789abcde"])
+def test_blik_finds_recipient_details_before_a_split_identifier(last_segment):
+    evidence = normalize_alior_description(
+        "BLIK - PŁATNOŚĆ W INTERNECIE 11 2222 3333 4444 5555 6666 7777 "
+        "Hotel at travel.example Sample City Sample Street 597 "
+        f"BLIK 12345678-9abc-4def-8123-\n{last_segment} ###travel.example/ WEB_PURCHASE"
+    )
+    assert evidence.blik_recipient_details == (
+        "hotel at travel.example sample city sample street 597"
+    )
+    assert evidence.payment_domain == "travel.example"
 
 
 def test_blik_keeps_a_labelled_reference_without_guessing_a_conflicting_domain():
@@ -61,7 +94,10 @@ def test_blik_keeps_a_labelled_reference_without_guessing_a_conflicting_domain()
         "broker.example BPID:AB12##www.shop.example WEB_PURCHASE"
     )
     assert evidence == AliorDescriptionEvidence(
-        "blik_online", payment_reference="ab12", payment_reference_kind="bpid"
+        "blik_online",
+        has_conflicting_payment_domains=True,
+        payment_reference="ab12",
+        payment_reference_kind="bpid",
     )
 
 

@@ -83,6 +83,45 @@ class BookingDateDifference(BaseModel):
     days: int
 
 
+class AliorBlikProposal(BaseModel):
+    evidence: str
+    description: str | None = None
+    notes_to_append: str | None = None
+    tag: str | None = None
+    manual_reason: str | None = None
+
+
+class AliorAccountCandidate(BaseModel):
+    id: int
+    name: str
+
+
+class AliorMccProposal(BaseModel):
+    tag: str
+    conflicting_tags: list[str] = Field(default_factory=list)
+
+
+class AliorCounterpartyProposal(BaseModel):
+    evidence: str
+    has_existing_assignment: bool = False
+    requires_pair_confirmation: bool = False
+    requires_name_confirmation: bool = False
+    allows_candidate_choice: bool = False
+    preferred_account_id: int | None = None
+    candidates: list[AliorAccountCandidate] = Field(default_factory=list)
+    new_account_name: str | None = None
+    creation_group: str | None = None
+    manual_reason: str | None = None
+
+
+class AliorTransactionProposals(BaseModel):
+    transaction_id: int
+    page: int
+    blik: AliorBlikProposal | None = None
+    mcc: AliorMccProposal | None = None
+    counterparty: AliorCounterpartyProposal | None = None
+
+
 class AliorOperationResult(BaseModel):
     bank: list[AliorOperation]
     firefly: list[AliorFireflyOperation]
@@ -91,6 +130,8 @@ class AliorOperationResult(BaseModel):
     status: Status
     reason: Reason
     date_differences: list[BookingDateDifference] = Field(default_factory=list)
+    proposals: AliorTransactionProposals | None = None
+    proposal_review: str | None = None
 
 
 class AliorOperationsComparison(BaseModel):
@@ -140,6 +181,16 @@ def _matches_statement_title(statement_title: str, firefly_title: str) -> bool:
     return statement_boundaries.issuperset(accumulate(map(len, firefly_words)))
 
 
+def has_matching_transfer_title(
+    bank: AliorDescriptionEvidence, imported: AliorDescriptionEvidence, description: str
+) -> bool:
+    return (
+        imported.kind == "other"
+        and bank.operation_title is not None
+        and _matches_statement_title(bank.operation_title, normalize_title(description))
+    )
+
+
 def _transfer_evidence(
     operation: AliorOperation,
     bank: AliorDescriptionEvidence,
@@ -161,13 +212,7 @@ def _transfer_evidence(
         if bank.transfer_reference != imported.transfer_reference:
             return None
         reference_match = True
-    title_match = (
-        imported.kind == "other"
-        and bank.operation_title is not None
-        and _matches_statement_title(
-            bank.operation_title, normalize_title(tx.description)
-        )
-    )
+    title_match = has_matching_transfer_title(bank, imported, tx.description)
     # Alior may print a shared processing account for phone transfers. A
     # different IBAN on a Firefly contact does not rule out that transaction.
     if bank.kind == "p2p" and title_match:

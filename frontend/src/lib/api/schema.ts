@@ -1214,6 +1214,61 @@ export interface components {
       | 'mortgage'
       | 'initial-balance'
       | 'reconciliation';
+    /** AliorAccountCandidate */
+    AliorAccountCandidate: {
+      /** Id */
+      id: number;
+      /** Name */
+      name: string;
+    };
+    /** AliorBlikProposal */
+    AliorBlikProposal: {
+      /** Evidence */
+      evidence: string;
+      /** Description */
+      description?: string | null;
+      /** Notes To Append */
+      notes_to_append?: string | null;
+      /** Tag */
+      tag?: string | null;
+      /** Manual Reason */
+      manual_reason?: string | null;
+    };
+    /** AliorCounterpartyProposal */
+    AliorCounterpartyProposal: {
+      /** Evidence */
+      evidence: string;
+      /**
+       * Has Existing Assignment
+       * @default false
+       */
+      has_existing_assignment: boolean;
+      /**
+       * Requires Pair Confirmation
+       * @default false
+       */
+      requires_pair_confirmation: boolean;
+      /**
+       * Requires Name Confirmation
+       * @default false
+       */
+      requires_name_confirmation: boolean;
+      /**
+       * Allows Candidate Choice
+       * @default false
+       */
+      allows_candidate_choice: boolean;
+      /** Preferred Account Id */
+      preferred_account_id?: number | null;
+      /** Candidates */
+      candidates?: components['schemas']['AliorAccountCandidate'][];
+      /** New Account Name */
+      new_account_name?: string | null;
+      /** Creation Group */
+      creation_group?: string | null;
+      /** Manual Reason */
+      manual_reason?: string | null;
+    };
     /** AliorFireflyOperation */
     AliorFireflyOperation: {
       /** Id */
@@ -1232,6 +1287,13 @@ export interface components {
       counterparty_account_suffixes?: string[];
       /** Notes */
       notes?: string | null;
+    };
+    /** AliorMccProposal */
+    AliorMccProposal: {
+      /** Tag */
+      tag: string;
+      /** Conflicting Tags */
+      conflicting_tags?: string[];
     };
     /** AliorOperation */
     AliorOperation: {
@@ -1286,6 +1348,9 @@ export interface components {
         | ('multiple_candidates' | 'date_difference' | 'no_candidate' | 'zero_amount');
       /** Date Differences */
       date_differences?: components['schemas']['BookingDateDifference'][];
+      proposals?: components['schemas']['AliorTransactionProposals'] | null;
+      /** Proposal Review */
+      proposal_review?: string | null;
     };
     /** AliorOperationsComparison */
     AliorOperationsComparison: {
@@ -1309,6 +1374,16 @@ export interface components {
       comparison?: components['schemas']['AliorOperationsComparison'] | null;
       /** Firefly Url */
       firefly_url?: string | null;
+    };
+    /** AliorTransactionProposals */
+    AliorTransactionProposals: {
+      /** Transaction Id */
+      transaction_id: number;
+      /** Page */
+      page: number;
+      blik?: components['schemas']['AliorBlikProposal'] | null;
+      mcc?: components['schemas']['AliorMccProposal'] | null;
+      counterparty?: components['schemas']['AliorCounterpartyProposal'] | null;
     };
     /** AllegroMatchResponse */
     AllegroMatchResponse: {

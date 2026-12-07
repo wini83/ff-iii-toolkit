@@ -231,6 +231,13 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             assert (
                 card["bank"][0]["description"] == data["operations"][3]["description"]
             )
+            assert card["proposals"]["transaction_id"] == 13
+            assert card["proposals"]["page"] == 2
+            assert card["proposals"]["counterparty"]["manual_reason"] == (
+                "The booking dates differ."
+            )
+            firefly.update_transaction.assert_not_awaited()
+            firefly.create_account.assert_not_awaited()
             group = by_status["balanced_group"]
             assert len(group["bank"]) == len(group["firefly"]) == 2
 

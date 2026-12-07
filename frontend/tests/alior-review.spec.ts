@@ -50,6 +50,11 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   const repeated = { ...card, description: 'Repeated merchant' };
   const importedRepeat = { ...importedCard, description: 'Firefly repeat' };
   const matchingCurrency = { currency: 'PLN', date_differences: [] };
+  const createAccount = {
+    evidence: 'Counterparty: shop.example',
+    new_account_name: 'shop.example',
+    creation_group: 'shop.example'
+  };
   const accounts = [
     { id: 8, name: 'First Firefly account' },
     { id: 9, name: 'Second Firefly account' }
@@ -181,7 +186,73 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   firefly: [importedCard],
                   amount: card.amount,
                   status: 'confirmed',
-                  reason: 'card_merchant'
+                  reason: 'card_merchant',
+                  proposals: {
+                    transaction_id: 18,
+                    page: 5,
+                    counterparty: createAccount,
+                    mcc: { tag: 'mcc-5812' }
+                  }
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [{ ...card, description: 'Card payment at Example Vending' }],
+                  firefly: [{ ...importedCard, id: 31, description: 'Example Vending' }],
+                  amount: card.amount,
+                  status: 'confirmed',
+                  reason: 'card_merchant',
+                  proposals: {
+                    transaction_id: 31,
+                    page: 5,
+                    counterparty: {
+                      evidence: 'Counterparty: example vending',
+                      allows_candidate_choice: true,
+                      preferred_account_id: 32,
+                      manual_reason: 'Several Firefly accounts match this evidence.',
+                      candidates: [
+                        { id: 31, name: 'EXAMPLE VENDING' },
+                        { id: 32, name: 'Example Vending' }
+                      ]
+                    }
+                  }
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [{ ...card, description: 'Card payment at Example Climb sp. z12345' }],
+                  firefly: [{ ...importedCard, id: 32, description: 'Example Climb sp. z12345' }],
+                  amount: card.amount,
+                  status: 'confirmed',
+                  reason: 'card_merchant',
+                  proposals: {
+                    transaction_id: 32,
+                    page: 5,
+                    counterparty: {
+                      evidence: 'Counterparty: example climb sp. z12345',
+                      creation_group: 'example climb',
+                      new_account_name: 'example climb',
+                      requires_name_confirmation: true,
+                      manual_reason:
+                        'The statement merchant name appears incomplete. Confirm the account name.'
+                    }
+                  }
+                },
+                {
+                  ...matchingCurrency,
+                  bank: [{ ...card, description: 'Card payment at Other Shop' }],
+                  firefly: [{ ...importedCard, id: 30, counterparty_name: 'Current Shop' }],
+                  amount: card.amount,
+                  status: 'confirmed',
+                  reason: 'card_merchant',
+                  proposals: {
+                    transaction_id: 30,
+                    page: 5,
+                    counterparty: {
+                      evidence: 'Counterparty: Other Shop',
+                      candidates: [{ id: 10, name: 'Other Shop' }],
+                      has_existing_assignment: true,
+                      manual_reason: 'The transaction already has a different counterparty.'
+                    }
+                  }
                 },
                 {
                   ...matchingCurrency,
@@ -209,14 +280,26 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   bank: [
                     {
                       ...transfer,
-                      description: 'Invoice payment',
+                      description: 'BLIK phone transfer to Example Recipient',
                       counterparty_account: '11111111111111111111114321'
                     }
                   ],
-                  firefly: [{ id: 27, date: transfer.booking_date, description: 'Invoice' }],
+                  firefly: [
+                    { id: 27, date: transfer.booking_date, description: 'Przelew na telefon BLIK' }
+                  ],
                   amount: transfer.amount,
                   status: 'review',
-                  reason: 'unknown_counterparty'
+                  reason: 'unknown_counterparty',
+                  proposals: {
+                    transaction_id: 27,
+                    page: 5,
+                    counterparty: {
+                      evidence: 'Counterparty: example recipient',
+                      creation_group: 'example recipient',
+                      new_account_name: 'example recipient',
+                      requires_pair_confirmation: true
+                    }
+                  }
                 },
                 {
                   ...matchingCurrency,
@@ -246,7 +329,13 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   ],
                   amount: repeated.amount,
                   status: 'balanced_group',
-                  reason: 'generic_blik'
+                  reason: 'generic_blik',
+                  proposals: {
+                    transaction_id: 26,
+                    page: 5,
+                    blik: { evidence: 'Payment domain: shop.example', tag: 'blik_done' },
+                    counterparty: createAccount
+                  }
                 },
                 {
                   ...matchingCurrency,
@@ -382,9 +471,9 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await balanceDetails.click();
 
   const cards = page.getByRole('article');
-  const attention = page.getByRole('button', { name: 'Needs attention (6)' });
+  const attention = page.getByRole('button', { name: 'Needs attention (10)' });
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
-  await expect(cards).toHaveCount(6);
+  await expect(cards).toHaveCount(10);
   await expect(cards.filter({ hasText: /Missing operation.*PDF page 4/ })).toHaveCount(1);
   const extra = cards.filter({ hasText: 'Extra operation' });
   await expect(extra.getByText('-20.00 PLN', { exact: true })).toBeVisible();
@@ -400,6 +489,65 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(
     duplicate.getByRole('link', { name: 'Open transaction #29 in Firefly' })
   ).toBeVisible();
+
+  const comparisonsBeforeSelection = comparisons;
+  const showAssigned = page.getByRole('checkbox', {
+    name: 'Show suggested changes to assigned counterparties'
+  });
+  const existingAssignment = page.getByRole('heading', {
+    name: 'Proposed corrections for Firefly #30'
+  });
+  await expect(showAssigned).not.toBeChecked();
+  await expect(existingAssignment).toHaveCount(0);
+  await page.getByRole('button', { name: 'Corrections (5)' }).click();
+  await expect(cards).toHaveCount(5);
+  const destination = page.getByRole('combobox', { name: 'Choose the destination account' });
+  await expect(destination.getByRole('option', { name: 'EXAMPLE VENDING (#31)' })).toBeAttached();
+  await expect(destination.getByRole('option', { name: 'Example Vending (#32)' })).toBeAttached();
+  await expect(destination).toHaveValue('32');
+  await expect(
+    page.getByText('6 corrections selected. 2 new expense accounts for the selected transactions.')
+  ).toBeVisible();
+  const confirmName = page.getByRole('checkbox', {
+    name: 'Create expense account “example climb”'
+  });
+  await expect(confirmName).not.toBeChecked();
+  await confirmName.check();
+  await expect(
+    page.getByText('7 corrections selected. 3 new expense accounts for the selected transactions.')
+  ).toBeVisible();
+  await confirmName.uncheck();
+  await destination.selectOption('31');
+  await expect(destination).toHaveValue('31');
+  await destination.selectOption('');
+  const mcc = page.getByRole('checkbox', { name: 'Add tag mcc-5812' });
+  await expect(page.getByText('PDF page 5 · MCC 5812')).toBeVisible();
+  await expect(mcc).toBeChecked();
+  await mcc.uncheck();
+  const combined = cards.filter({
+    has: page.getByRole('heading', { name: 'Proposed corrections for Firefly #26' })
+  });
+  await expect(combined).toContainText('PDF page 5 · Payment domain: shop.example');
+  await expect(combined.getByRole('checkbox', { name: 'Enrich BLIK transaction' })).toBeChecked();
+  const create = page.getByRole('checkbox', { name: 'Create expense account “shop.example”' });
+  await expect(create).toHaveCount(2);
+  await expect(create.nth(0)).toBeChecked();
+  await expect(create.nth(1)).toBeChecked();
+  await expect(
+    page.getByText('4 corrections selected. 2 new expense accounts for the selected transactions.')
+  ).toBeVisible();
+  await showAssigned.check();
+  await expect(page.getByRole('button', { name: 'Corrections (6)' })).toBeVisible();
+  await expect(existingAssignment).toBeVisible();
+  await expect(
+    page.getByText('The transaction already has a different counterparty.')
+  ).toBeVisible();
+  await showAssigned.uncheck();
+  await expect(existingAssignment).toHaveCount(0);
+  await expect(combined.getByRole('checkbox', { name: 'Enrich BLIK transaction' })).toBeChecked();
+  await expect(mcc).not.toBeChecked();
+  await expect(destination).toHaveValue('');
+  expect(comparisons).toBe(comparisonsBeforeSelection);
 
   await page.getByRole('button', { name: 'Different date (1)' }).click();
   await expect(cards).toHaveCount(1);
@@ -420,9 +568,29 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     'href',
     'https://firefly.example/ledger/transactions/show/27'
   );
+  const confirmPhoneTransfer = cards.getByRole('checkbox', {
+    name: 'Create expense account “example recipient”'
+  });
+  await expect(confirmPhoneTransfer).toBeChecked();
+  await expect(
+    cards.getByText('Confirm that both entries describe the same BLIK phone transfer', {
+      exact: false
+    })
+  ).toBeVisible();
+  await confirmPhoneTransfer.uncheck();
+  await expect(
+    page.getByText('3 corrections selected. 1 new expense account for the selected transactions.')
+  ).toBeVisible();
+  await confirmPhoneTransfer.check();
+  await expect(
+    page.getByText('4 corrections selected. 2 new expense accounts for the selected transactions.')
+  ).toBeVisible();
+  expect(comparisons).toBe(comparisonsBeforeSelection);
 
-  await page.getByRole('button', { name: 'Matched (4)' }).click();
-  await expect(cards).toHaveCount(4);
+  await page.getByRole('button', { name: 'Matched (7)' }).click();
+  await expect(cards).toHaveCount(7);
+  await expect(cards.filter({ hasText: 'Current Shop' })).toBeVisible();
+  await expect(existingAssignment).toHaveCount(0);
   await expect(cards.filter({ hasText: 'Same BLIK type' })).toHaveCount(2);
   await expect(
     cards
@@ -446,6 +614,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   ).toBeVisible();
   await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
+  await expect(destination).toHaveValue('32');
+  await expect(mcc).toBeChecked();
   expect(uploads).toBe(1);
 
   previewLimitReached = true;

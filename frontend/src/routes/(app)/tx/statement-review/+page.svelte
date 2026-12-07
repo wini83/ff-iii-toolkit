@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import * as api from '#lib/api/alior-review.js';
@@ -58,9 +59,9 @@
     { id: 'review', label: 'Other items to review' }
   ] as const;
   type ReviewFilter = (typeof reviewFilters)[number]['id'];
-  type Filter = 'attention' | ReviewFilter | 'matched' | 'zero' | 'all';
+  type Filter = 'attention' | 'proposals' | ReviewFilter | 'matched' | 'zero' | 'all';
 
-  function category(row: api.OperationResult): Exclude<Filter, 'attention' | 'all'> {
+  function category(row: api.OperationResult): Exclude<Filter, 'attention' | 'all' | 'proposals'> {
     if (row.status === 'confirmed' || row.status === 'balanced_group') return 'matched';
     if (row.status !== 'review') return row.status;
     if (row.reason === 'date_difference' || row.reason === 'unknown_counterparty') {
@@ -104,12 +105,17 @@
   let now = $state(Date.now());
   let filter = $state<Filter>('attention');
   let page = $state(1);
+  let showExistingAssignments = $state(false);
+  const selections = new SvelteMap<string, true | number>();
 
   const expired = $derived(unavailable || (statement && Date.parse(statement.expires_at) <= now));
   const comparison = $derived(review?.comparison);
   const rows = $derived(comparison?.rows ?? []);
   const grouped = $derived.by(() => {
-    const groups: Record<Exclude<Filter, 'all' | 'attention'>, api.OperationResult[]> = {
+    const groups: Record<
+      Exclude<Filter, 'all' | 'attention' | 'proposals'>,
+      api.OperationResult[]
+    > = {
       missing: [],
       extra: [],
       date_difference: [],
@@ -122,10 +128,38 @@
     for (const row of rows) groups[category(row)].push(row);
     return groups;
   });
-  const attention = $derived(
-    rows.filter((row) => category(row) !== 'matched' && category(row) !== 'zero')
+  const hasExistingAssignments = $derived(
+    rows.some((row) => row.proposals?.counterparty?.has_existing_assignment)
   );
-  const discrepancies = $derived(attention.length - grouped.unknown_counterparty.length);
+  const proposalRows = $derived(rows.filter(hasVisibleProposal));
+  const attention = $derived(
+    rows.filter((row) => {
+      const kind = category(row);
+      return (kind !== 'matched' && kind !== 'zero') || hasVisibleProposal(row);
+    })
+  );
+  const discrepancies = $derived(
+    rows.length - grouped.matched.length - grouped.zero.length - grouped.unknown_counterparty.length
+  );
+  const creationGroups = $derived.by(() => {
+    const sizes = new Map<string, number>();
+    for (const row of proposalRows) {
+      const group = row.proposals?.counterparty?.creation_group;
+      if (group) sizes.set(group, (sizes.get(group) ?? 0) + 1);
+    }
+    return sizes;
+  });
+  const selectedNewAccounts = $derived.by(() => {
+    const groups = new Set<string>();
+    for (const row of proposalRows) {
+      const proposal = row.proposals;
+      const group = proposal?.counterparty?.creation_group;
+      if (proposal && group && selections.has(`account:${proposal.transaction_id}`)) {
+        groups.add(group);
+      }
+    }
+    return groups.size;
+  });
   const balances = $derived(review?.balances ?? []);
   const balanceSummary = $derived(
     balances.some((balance) => balance.issues.includes('amount_mismatch'))
@@ -135,13 +169,75 @@
         : 'Balance comparison incomplete'
   );
   const filtered = $derived(
-    filter === 'attention' ? attention : filter === 'all' ? rows : grouped[filter]
+    filter === 'attention'
+      ? attention
+      : filter === 'proposals'
+        ? proposalRows
+        : filter === 'all'
+          ? rows
+          : grouped[filter]
   );
   const totalPages = $derived(Math.max(1, Math.ceil(filtered.length / pageSize)));
+
+  function visibleCounterparty(row: api.OperationResult) {
+    const counterparty = row.proposals?.counterparty;
+    return counterparty?.has_existing_assignment && !showExistingAssignments
+      ? undefined
+      : counterparty;
+  }
+
+  function hasVisibleProposal(row: api.OperationResult) {
+    return Boolean(
+      row.proposal_review || row.proposals?.blik || row.proposals?.mcc || visibleCounterparty(row)
+    );
+  }
+
+  function toggleExistingAssignments(checked: boolean) {
+    showExistingAssignments = checked;
+    selectFilter(filter === 'proposals' && !proposalRows.length ? 'attention' : filter);
+  }
 
   function selectFilter(value: Filter) {
     filter = value;
     page = 1;
+  }
+
+  function selectProposal(key: string, checked: boolean) {
+    if (checked) selections.set(key, true);
+    else selections.delete(key);
+  }
+
+  function chooseAccount(key: string, accountId: string) {
+    if (accountId) selections.set(key, Number(accountId));
+    else selections.delete(key);
+  }
+
+  function selectDefaults(operations: api.OperationResult[]) {
+    selections.clear();
+    for (const { proposals } of operations) {
+      if (!proposals) continue;
+      const { transaction_id: id, blik, mcc, counterparty } = proposals;
+      if (blik && !blik.manual_reason) selections.set(`blik:${id}`, true);
+      if (mcc && !mcc.conflicting_tags?.length) selections.set(`mcc:${id}`, true);
+      if (
+        !counterparty ||
+        counterparty.has_existing_assignment ||
+        counterparty.requires_name_confirmation
+      )
+        continue;
+
+      const key = `account:${id}`;
+      const candidates = counterparty.candidates ?? [];
+      if (counterparty.allows_candidate_choice && candidates.length) {
+        const preferred = candidates.find(({ id }) => id === counterparty.preferred_account_id);
+        selections.set(key, preferred?.id ?? Math.min(...candidates.map(({ id }) => id)));
+      } else if (
+        !counterparty.manual_reason &&
+        (counterparty.creation_group || candidates.length)
+      ) {
+        selections.set(key, true);
+      }
+    }
   }
 
   function setUrl(previewId?: string, accountId?: number) {
@@ -160,6 +256,7 @@
   }
 
   function resetResults() {
+    selections.clear();
     review = null;
     filter = 'attention';
     page = 1;
@@ -168,6 +265,7 @@
   async function loadComparison(previewId: string, selectedAccount?: number) {
     try {
       review = await api.getComparison(previewId, selectedAccount);
+      selectDefaults(review.comparison?.rows ?? []);
       account = review.account?.id;
       await setUrl(previewId, selectedAccount === undefined ? undefined : account);
     } catch (cause) {
@@ -555,6 +653,17 @@
           >
             Needs attention ({attention.length})
           </button>
+          {#if proposalRows.length}
+            <button
+              type="button"
+              class="btn btn-sm"
+              class:btn-active={filter === 'proposals'}
+              aria-pressed={filter === 'proposals'}
+              onclick={() => selectFilter('proposals')}
+            >
+              Corrections ({proposalRows.length})
+            </button>
+          {/if}
           {#each reviewFilters as option (option.id)}
             {#if grouped[option.id].length}
               <button
@@ -587,6 +696,25 @@
             All ({rows.length})
           </button>
         </div>
+        {#if hasExistingAssignments}
+          <label class="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              class="checkbox checkbox-sm"
+              checked={showExistingAssignments}
+              onchange={(event) => toggleExistingAssignments(event.currentTarget.checked)}
+            />
+            Show suggested changes to assigned counterparties
+          </label>
+        {/if}
+        {#if proposalRows.length}
+          <p class="text-base-content/75 text-sm" role="status">
+            Selections are for review only. {items(selections.size, 'correction')} selected.
+            {#if selectedNewAccounts}
+              {items(selectedNewAccounts, 'new expense account')} for the selected transactions.
+            {/if}
+          </p>
+        {/if}
         {#if comparison.skipped_multipart || comparison.skipped_invalid || comparison.excluded_foreign_transfers}
           <p class="alert alert-warning" role="status">
             Firefly operations excluded from comparison. Multipart: {comparison.skipped_multipart},
@@ -597,6 +725,7 @@
         <div class="space-y-3">
           {#each filtered.slice((page - 1) * pageSize, page * pageSize) as row (row)}
             {@const kind = category(row)}
+            {@const counterparty = visibleCounterparty(row)}
             {@const bankHasAccount = row.bank.some((operation) => operation.counterparty_account)}
             {@const possibleDuplicate =
               row.status === 'count_mismatch' &&
@@ -722,6 +851,139 @@
                   </p>
                 {/each}
               </div>
+              {#if row.proposal_review}
+                <p class="text-sm">{row.proposal_review}</p>
+              {/if}
+              {#if row.proposals && (row.proposals.blik || row.proposals.mcc || counterparty)}
+                {@const proposal = row.proposals}
+                <section
+                  class="border-base-300 space-y-3 border-t pt-3"
+                  aria-label="Proposed corrections"
+                >
+                  <h5 class="text-sm font-semibold">
+                    Proposed corrections for Firefly #{proposal.transaction_id}
+                  </h5>
+                  {#if proposal.blik}
+                    {@const blik = proposal.blik}
+                    {@const key = `blik:${proposal.transaction_id}`}
+                    <div class="space-y-1 text-sm">
+                      {#if blik.manual_reason}
+                        <p class="font-medium">Review BLIK enrichment</p>
+                        <p>{blik.manual_reason}</p>
+                      {:else}
+                        <label class="flex items-center gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                            checked={selections.has(key)}
+                            onchange={(event) => selectProposal(key, event.currentTarget.checked)}
+                          />
+                          Enrich BLIK transaction
+                        </label>
+                        {#if blik.description}<p class="wrap-anywhere">
+                            Description → {blik.description}
+                          </p>{/if}
+                        {#if blik.notes_to_append}
+                          <details>
+                            <summary class="cursor-pointer">Notes to append</summary>
+                            <p class="wrap-anywhere whitespace-pre-wrap">{blik.notes_to_append}</p>
+                          </details>
+                        {/if}
+                        {#if blik.tag}<p>Add tag <code>{blik.tag}</code></p>{/if}
+                      {/if}
+                      <p class="text-base-content/75 wrap-anywhere">
+                        PDF page {proposal.page} · {blik.evidence}
+                      </p>
+                    </div>
+                  {/if}
+                  {#if proposal.mcc}
+                    {@const mcc = proposal.mcc}
+                    {@const key = `mcc:${proposal.transaction_id}`}
+                    <div class="space-y-1 text-sm">
+                      {#if mcc.conflicting_tags?.length}
+                        <p class="font-medium">Review MCC tag</p>
+                        <p>Firefly already has {mcc.conflicting_tags.join(', ')}.</p>
+                      {:else}
+                        <label class="flex items-center gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                            checked={selections.has(key)}
+                            onchange={(event) => selectProposal(key, event.currentTarget.checked)}
+                          />
+                          Add tag <code>{mcc.tag}</code>
+                        </label>
+                      {/if}
+                      <p class="text-base-content/75">
+                        PDF page {proposal.page} · MCC {mcc.tag.slice(4)}
+                      </p>
+                    </div>
+                  {/if}
+                  {#if counterparty}
+                    {@const key = `account:${proposal.transaction_id}`}
+                    {@const group = counterparty.creation_group}
+                    {@const target = counterparty.candidates?.[0]}
+                    <div class="space-y-1 text-sm">
+                      {#if counterparty.manual_reason}
+                        <p class="font-medium">Review counterparty assignment</p>
+                        <p>{counterparty.manual_reason}</p>
+                        {#if counterparty.allows_candidate_choice && counterparty.candidates?.length}
+                          <label class="flex flex-col items-start gap-1">
+                            Choose the destination account
+                            <select
+                              class="select select-sm max-w-full"
+                              value={selections.get(key) ?? ''}
+                              onchange={(event) => chooseAccount(key, event.currentTarget.value)}
+                            >
+                              <option value="">Select an account</option>
+                              {#each counterparty.candidates as candidate (candidate.id)}
+                                <option value={candidate.id}>
+                                  {candidate.name} (#{candidate.id})
+                                </option>
+                              {/each}
+                            </select>
+                          </label>
+                        {:else if counterparty.candidates?.length}
+                          <p>
+                            Candidates · {counterparty.candidates
+                              .map((candidate) => candidate.name)
+                              .join(', ')}
+                          </p>
+                        {/if}
+                      {/if}
+                      {#if (group || target) && (!counterparty.manual_reason || (counterparty.requires_name_confirmation && group))}
+                        {#if counterparty.requires_pair_confirmation}
+                          <p>
+                            Confirm that both entries describe the same BLIK phone transfer before
+                            applying this correction.
+                          </p>
+                        {/if}
+                        <label class="flex items-center gap-2 font-medium">
+                          <input
+                            type="checkbox"
+                            class="checkbox checkbox-sm"
+                            checked={selections.has(key)}
+                            onchange={(event) => selectProposal(key, event.currentTarget.checked)}
+                          />
+                          {group
+                            ? `Create expense account “${counterparty.new_account_name}”`
+                            : `Assign counterparty “${target?.name}”`}
+                        </label>
+                        {#if group && (creationGroups.get(group) ?? 0) > 1}
+                          <p>
+                            One account for the selected transactions in this group ({creationGroups.get(
+                              group
+                            )} eligible).
+                          </p>
+                        {/if}
+                      {/if}
+                      <p class="text-base-content/75 wrap-anywhere">
+                        PDF page {proposal.page} · {counterparty.evidence}
+                      </p>
+                    </div>
+                  {/if}
+                </section>
+              {/if}
             </article>
           {:else}
             <p class="text-base-content/70 text-sm" role="status">

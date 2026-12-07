@@ -10,8 +10,9 @@ _CARD_HEADER = re.compile(
 )
 _CARD_DETAILS = re.compile(
     r"(?<!\w)[0-9]{4} [x*]{4} [x*]{4} [0-9]{4}(?!\w)"
-    r"|\b(?:data transakcji|kwota w walucie rozliczeniowej|kod mcc):"
+    r"|\b(?:data transakcji|kwota w walucie rozliczeniowej|kod mcc) *:"
 )
+_CARD_MCC = re.compile(r"\bkod mcc *: *([0-9]{4})(?= |$)")
 _BLIK_HEADERS = (
     "blik - płatność w internecie",
     "płatność blik w internecie",
@@ -30,6 +31,15 @@ _DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}"
 _BLIK_DOMAIN = re.compile(rf"(?:^|## *)({_DOMAIN})(?=[ /]|$)")
 _BLIK_REFERENCE = re.compile(
     r"\bbpid: *([a-z0-9]+)(?![a-z0-9-])|\b(xx[0-9]+xx#[0-9]+(?: [0-9]+)*) *(?=##)"
+)
+_BLIK_PURCHASE_METADATA = re.compile(
+    r"\bblik (?:"
+    r"order [0-9]+ from\b"
+    r"|/opt/[a-z0-9]+/{2,}(?= xx[0-9]+xx#)"
+    # Alior can print 11 hex digits in the last segment. The identifier only
+    # marks where the recipient details end.
+    r"|[0-9a-f]{8}(?:- *[0-9a-f]{4}){3}- *[0-9a-f]{11,12}(?= +#{2,})"
+    r")"
 )
 _BLIK_REFUND_HEADER = re.compile(
     r"^(?:blik - zwrot płatności|zwrot płatności blik)(?=[ ;]|$)"
@@ -80,7 +90,10 @@ class AliorDescriptionEvidence:
         "other",
     ]
     card_merchant: str | None = None
+    merchant_category_code: str | None = None
     payment_domain: str | None = None
+    has_conflicting_payment_domains: bool = False
+    blik_recipient_details: str | None = None
     payment_reference: str | None = None
     counterparty_name: str | None = None
     payment_reference_kind: Literal["bpid", "order", "refund", "cashback"] | None = None
@@ -97,12 +110,16 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
         # Imported titles use a comma before the merchant. PDF descriptions
         # put the masked card or another metadata label after the merchant.
         marker = _CARD_DETAILS.search(details)
+        codes: set[str] = set()
         if marker is not None:
+            codes = set(_CARD_MCC.findall(details[marker.start() :]))
             details = details[: marker.start()]
         elif not details.startswith(","):
             return AliorDescriptionEvidence("card")
         return AliorDescriptionEvidence(
-            "card", card_merchant=details.strip(" ,") or None
+            "card",
+            card_merchant=details.strip(" ,") or None,
+            merchant_category_code=codes.pop() if len(codes) == 1 else None,
         )
 
     title = re.sub(r"^blik *[-–—] *", "blik - ", title)
@@ -172,7 +189,11 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
 
     for header in _BLIK_HEADERS:
         if title == header or title.startswith((f"{header} ", f"{header};")):
-            details = _ACCOUNT_PREFIX.sub("", title[len(header) :].lstrip(" ;"))
+            details = title[len(header) :].lstrip(" ;")
+            account = _ACCOUNT_PREFIX.match(details)
+            if account:
+                details = details[account.end() :]
+            metadata = _BLIK_PURCHASE_METADATA.search(details) if account else None
             domains = {
                 match[1].removeprefix("www.")
                 for match in _BLIK_DOMAIN.finditer(details)
@@ -180,7 +201,11 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
             reference = _BLIK_REFERENCE.search(details)
             return AliorDescriptionEvidence(
                 "blik_online",
-                payment_domain=domains.pop() if len(domains) == 1 else None,
+                payment_domain=next(iter(domains)) if len(domains) == 1 else None,
+                has_conflicting_payment_domains=len(domains) > 1,
+                blik_recipient_details=details[: metadata.start()].strip()
+                if metadata
+                else None,
                 payment_reference=(reference[1] or reference[2]) if reference else None,
                 payment_reference_kind=("bpid" if reference[1] else "order")
                 if reference
