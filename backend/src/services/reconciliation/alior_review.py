@@ -18,6 +18,7 @@ from services.reconciliation.alior_matching import (
     compare_alior_operations,
 )
 from services.reconciliation.alior_pdf import AliorStatement
+from services.reconciliation.alior_proposals import add_alior_proposals
 from services.reconciliation.matching import account_number
 
 
@@ -260,6 +261,7 @@ async def compare_alior_statement(
         skipped_multipart=stats.multipart,
         skipped_invalid=stats.invalid,
     )
+    await run_in_threadpool(add_alior_proposals, comparison.rows, live, all_accounts)
     balance_movement = None
     if opening.difference is not None and closing.difference is not None:
         bank_movement = statement.closing_balance - statement.opening_balance
