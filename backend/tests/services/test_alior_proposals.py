@@ -463,6 +463,42 @@ def test_incomplete_card_company_name_offers_a_short_name_for_confirmation():
     assert blocked.proposals.counterparty.new_account_name is None
 
 
+def test_spotify_card_reference_offers_the_merchant_account_for_confirmation():
+    merchant = "Spotify T72Q51B64R"
+    bank = card_bank(merchant)
+    bank = replace(bank, description=bank.description.replace("5814", "5815"))
+    current = card_imported(merchant, destination_account=PLACEHOLDER)
+    lower = SimplifiedAccount(21, "spotify", "expense", active=True)
+    upper = SimplifiedAccount(22, "SPOTIFY", "expense", active=True)
+
+    (row,) = propose([bank], [current], [lower, upper])
+    assert row.status == "confirmed"
+    assert row.proposals.mcc.tag == "mcc-5815"
+    proposal = row.proposals.counterparty
+    assert proposal.requires_name_confirmation
+    assert proposal.allows_candidate_choice
+    assert proposal.preferred_account_id is None
+    assert proposal.new_account_name is None
+    assert [candidate.id for candidate in proposal.candidates] == [21, 22]
+
+    (new,) = propose([bank], [current])
+    proposal = new.proposals.counterparty
+    assert proposal.new_account_name == "Spotify"
+    assert proposal.requires_name_confirmation
+
+    (inactive,) = propose([bank], [current], [replace(lower, active=False)])
+    proposal = inactive.proposals.counterparty
+    assert proposal.new_account_name is None
+    assert "inactive" in proposal.manual_reason
+
+    other_merchant = merchant.replace("Spotify", "Other Merchant")
+    (other,) = propose(
+        [card_bank(other_merchant)],
+        [card_imported(other_merchant, destination_account=PLACEHOLDER)],
+    )
+    assert other.proposals.counterparty.new_account_name == other_merchant.casefold()
+
+
 def test_inactive_account_with_full_card_statement_name_blocks_creation():
     bank = card_bank("Example Climb")
     current = card_imported("Example Climb", destination_account=PLACEHOLDER)

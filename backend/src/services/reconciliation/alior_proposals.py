@@ -47,6 +47,9 @@ _BLIK_NOTE = re.compile(
     re.MULTILINE,
 )
 _INCOMPLETE_CARD_COMPANY_NAME = re.compile(r"\bsp\. *z[0-9]+$")
+_SPOTIFY_CARD_REFERENCE = re.compile(
+    r"spotify (?=[a-z0-9]*[0-9])(?=[a-z0-9]*[a-z])[a-z0-9]{10}"
+)
 _MCC_TAG = re.compile(r"mcc-[0-9]{4}", re.IGNORECASE)
 _BLIK_COMPANY_SUFFIX = re.compile(
     r" (?:ltd\.?|limited|sp\. z o\.o\.|spółka z ograniczoną odpowiedzialnością)$"
@@ -335,7 +338,7 @@ def _counterparty_proposal(
         if eligible_counterparty(account, outgoing)
     ]
     exact_card_match = False
-    shortened_card_name = False
+    card_name_confirmation = None
     if merchant and evidence.kind == "card":
         statement_merchant = evidence.card_merchant or merchant
         matches = card_candidates(
@@ -355,6 +358,23 @@ def _counterparty_proposal(
         ]
         incomplete = _INCOMPLETE_CARD_COMPANY_NAME.search(merchant)
         if (
+            not exact
+            and _SPOTIFY_CARD_REFERENCE.fullmatch(merchant)
+            and (
+                statement_merchant == merchant
+                or statement_merchant.startswith(f"{merchant} ")
+            )
+        ):
+            similar = by_name.get("spotify", [])
+            candidates = [*candidates, *similar]
+            targets = [
+                AliorAccountCandidate(id=account.id, name=account.name)
+                for account in similar
+                if eligible_counterparty(account, outgoing=True)
+            ]
+            name = "Spotify"
+            card_name_confirmation = "The card merchant includes a reference-like suffix. Confirm the Spotify account."
+        elif (
             incomplete
             and not exact
             and (short_name := merchant[: incomplete.start()].strip())
@@ -376,8 +396,8 @@ def _counterparty_proposal(
             if alias_targets or not matches:
                 targets = alias_targets
                 name = short_name
-                shortened_card_name = True
-        if matches and not exact and not shortened_card_name:
+                card_name_confirmation = "The statement merchant name appears incomplete. Confirm the account name."
+        if matches and not exact and not card_name_confirmation:
             manual_reason = manual_reason or "Only partial merchant names match."
 
     expected_type = "expense" if outgoing else "revenue"
@@ -415,7 +435,7 @@ def _counterparty_proposal(
         )
     restriction = assignment_restriction(tx, outgoing)
     requires_name_confirmation = (
-        shortened_card_name
+        card_name_confirmation is not None
         and not has_existing_assignment
         and manual_reason is None
         and restriction is None
@@ -442,7 +462,7 @@ def _counterparty_proposal(
     if (
         merchant
         and not targets
-        and not shortened_card_name
+        and not card_name_confirmation
         and _INCOMPLETE_CARD_COMPANY_NAME.search(merchant)
     ):
         manual_reason = (
@@ -453,9 +473,7 @@ def _counterparty_proposal(
     # transfer account number by itself cannot name one.
     new_name = name if outgoing and name and not targets and not manual_reason else None
     if requires_name_confirmation:
-        manual_reason = (
-            "The statement merchant name appears incomplete. Confirm the account name."
-        )
+        manual_reason = card_name_confirmation
     if not targets and not new_name:
         manual_reason = (
             manual_reason or "No active Firefly counterparty matches this evidence."
