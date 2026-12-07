@@ -1,5 +1,6 @@
-"""Authenticated, read-only Alior statement review."""
+"""Authenticated review and repair of Alior statement operations."""
 
+import asyncio
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -16,7 +17,8 @@ from fastapi import (
     UploadFile,
 )
 from ff_iii_luciferin.api import FireflyAPIError, FireflyClient
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from redis.exceptions import LockError, RedisError
 from starlette.concurrency import run_in_threadpool
 
 from api.deps_services import get_firefly_client
@@ -35,6 +37,12 @@ from services.reconciliation.alior_review import (
     MonthlyBalances,
     compare_alior_statement,
     read_monthly_balances,
+)
+from services.reconciliation.alior_transfers import (
+    OwnTransferChanged,
+    OwnTransferUnverified,
+    apply_own_transfer,
+    transfer_candidate_revision,
 )
 from settings import settings
 
@@ -79,6 +87,19 @@ class StatementPreview(BaseModel):
 
 class ClearStatementPreviewsResult(BaseModel):
     removed: int
+
+
+class OwnTransferAction(BaseModel):
+    account_id: int = Field(gt=0)
+    operation_key: str = Field(pattern=r"^[a-f0-9]{64}$")
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    keep_id: int = Field(gt=0)
+    duplicate_id: int | None = Field(default=None, gt=0)
+
+
+class OwnTransferResult(BaseModel):
+    kept_id: int
+    marked_id: int | None = None
 
 
 def preview_response(entry: AliorPreview) -> StatementPreview:
@@ -210,3 +231,106 @@ async def get_comparison(
         raise HTTPException(
             502, "Could not read Firefly accounts or transactions."
         ) from None
+
+
+@router.post("/previews/{preview_id}/own-transfers")
+async def repair_own_transfer(
+    preview_id: UUID,
+    body: OwnTransferAction,
+    user: User,
+    store: Store,
+    request: Request,
+) -> OwnTransferResult:
+    entry = await owned_preview(store, preview_id, user)
+    client = review_client()
+    try:
+        # A transfer may be visible on either bank's preview. Serialize these
+        # repairs across statement previews for the configured Firefly server.
+        async with store.redis.lock(
+            "ff-iii-toolkit:alior-transfer-write", timeout=60, blocking=False
+        ):
+            async with asyncio.timeout(45):
+                review = await compare_alior_statement(
+                    client, entry.statement, account_id=body.account_id
+                )
+                plan = (
+                    next(
+                        (
+                            row.own_transfer
+                            for row in review.comparison.rows
+                            if row.own_transfer
+                            and row.own_transfer.operation_key == body.operation_key
+                        ),
+                        None,
+                    )
+                    if review.comparison
+                    else None
+                )
+                if plan is None or plan.manual_reason or plan.revision != body.revision:
+                    raise OwnTransferChanged(
+                        "The transfer proposal changed. Refresh the comparison."
+                    )
+
+                selected = {candidate.id: candidate for candidate in plan.candidates}
+                ids = [body.keep_id]
+                if body.duplicate_id is not None:
+                    if len(selected) != 2 or body.duplicate_id == body.keep_id:
+                        raise OwnTransferChanged(
+                            "Select the other entry in the verified pair."
+                        )
+                    ids.append(body.duplicate_id)
+                if any(transaction_id not in selected for transaction_id in ids):
+                    raise OwnTransferChanged(
+                        "The selected entry is outside this transfer proposal."
+                    )
+                current = await asyncio.gather(
+                    *(client.get_transaction(transaction_id) for transaction_id in ids)
+                )
+                if any(
+                    tx.id != transaction_id
+                    or transfer_candidate_revision(tx)
+                    != selected[transaction_id].revision
+                    for transaction_id, tx in zip(ids, current, strict=True)
+                ):
+                    raise OwnTransferChanged(
+                        "A Firefly entry changed. Refresh the comparison."
+                    )
+                try:
+                    await apply_own_transfer(
+                        client,
+                        plan,
+                        current[0],
+                        duplicate=current[1] if len(current) == 2 else None,
+                    )
+                finally:
+                    if (
+                        snapshot := getattr(request.app.state, "snapshot_store", None)
+                    ) is not None:
+                        await snapshot.invalidate()
+                    if (
+                        matching := getattr(request.app.state, "matching_backend", None)
+                    ) is not None:
+                        await matching.invalidate_all()
+    except InvalidReviewAccount as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (LockError, OwnTransferChanged) as exc:
+        detail = (
+            "Another transfer repair is in progress. Refresh the comparison before trying again."
+            if isinstance(exc, LockError)
+            else str(exc)
+        )
+        raise HTTPException(409, detail) from exc
+    except OwnTransferUnverified as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except FireflyAPIError as exc:
+        raise HTTPException(
+            502, "Could not verify the Firefly entries. Refresh the comparison."
+        ) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            504,
+            "The Firefly result is unknown. Refresh the comparison before trying again.",
+        ) from exc
+    except RedisError as exc:
+        raise HTTPException(503, "Transfer repair is temporarily unavailable.") from exc
+    return OwnTransferResult(kept_id=body.keep_id, marked_id=body.duplicate_id)

@@ -123,6 +123,35 @@ class AliorTransactionProposals(BaseModel):
     counterparty: AliorCounterpartyProposal | None = None
 
 
+class AliorTransferAccount(BaseModel):
+    id: int
+    name: str
+    number_suffix: str
+
+
+class AliorTransferCandidate(BaseModel):
+    id: int
+    revision: str
+    date: date
+    description: str
+    type: TxType
+    source: str | None
+    destination: str | None
+    verified_transfer: bool
+    marked_duplicate: bool
+    reconciled: bool | None
+    evidence: str
+
+
+class AliorOwnTransfer(BaseModel):
+    operation_key: str
+    revision: str
+    source: AliorTransferAccount
+    destination: AliorTransferAccount
+    candidates: list[AliorTransferCandidate]
+    manual_reason: str | None = None
+
+
 class AliorOperationResult(BaseModel):
     bank: list[AliorOperation]
     firefly: list[AliorFireflyOperation]
@@ -133,6 +162,7 @@ class AliorOperationResult(BaseModel):
     date_differences: list[BookingDateDifference] = Field(default_factory=list)
     proposals: AliorTransactionProposals | None = None
     proposal_review: str | None = None
+    own_transfer: AliorOwnTransfer | None = None
 
 
 class AliorOperationsComparison(BaseModel):

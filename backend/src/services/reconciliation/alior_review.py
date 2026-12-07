@@ -19,6 +19,7 @@ from services.reconciliation.alior_matching import (
 )
 from services.reconciliation.alior_pdf import AliorStatement
 from services.reconciliation.alior_proposals import add_alior_proposals
+from services.reconciliation.alior_transfers import add_own_transfers
 from services.reconciliation.matching import account_number
 
 
@@ -262,6 +263,43 @@ async def compare_alior_statement(
         skipped_invalid=stats.invalid,
     )
     await run_in_threadpool(add_alior_proposals, comparison.rows, live, all_accounts)
+    await run_in_threadpool(
+        add_own_transfers, comparison.rows, statement, live, all_accounts, account_id
+    )
+    ready = [
+        row.own_transfer
+        for row in comparison.rows
+        if row.own_transfer is not None and row.own_transfer.manual_reason is None
+    ]
+    peers = {
+        plan.destination.id if plan.source.id == account_id else plan.source.id
+        for plan in ready
+    }
+    slots = asyncio.Semaphore(5)
+
+    async def read_currency(peer_id: int) -> str | None:
+        async with slots:
+            balance, _ = await _firefly_balance(
+                client, peer_id, statement.date_to, statement.currency
+            )
+            return balance.currency
+
+    peer_currencies = dict(
+        zip(
+            peers,
+            await asyncio.gather(*(read_currency(peer) for peer in peers)),
+            strict=True,
+        )
+    )
+    for plan in ready:
+        peer = plan.destination.id if plan.source.id == account_id else plan.source.id
+        if (
+            closing.firefly.currency != statement.currency
+            or peer_currencies[peer] != statement.currency
+        ):
+            plan.manual_reason = (
+                "Could not verify that both asset accounts use the statement currency."
+            )
     balance_movement = None
     if opening.difference is not None and closing.difference is not None:
         bank_movement = statement.closing_balance - statement.opening_balance

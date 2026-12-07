@@ -7,6 +7,7 @@
   import { ApiError } from '#lib/api/errors.js';
   import WorkflowHeader from '#lib/components/WorkflowHeader.svelte';
   import DailyBalanceChart from './DailyBalanceChart.svelte';
+  import OwnTransferCard from './OwnTransferCard.svelte';
 
   const pageSize = 50;
   const balanceIssues: Record<api.BalanceIssue, string> = {
@@ -101,6 +102,8 @@
   let clearing = $state(false);
   let error = $state('');
   let notice = $state('');
+  let balanceRevision = $state(0);
+  const confirmedTransfers = new SvelteMap<string, number>();
   let unavailable = $state(false);
   let now = $state(Date.now());
   let filter = $state<Filter>('attention');
@@ -189,7 +192,11 @@
 
   function hasVisibleProposal(row: api.OperationResult) {
     return Boolean(
-      row.proposal_review || row.proposals?.blik || row.proposals?.mcc || visibleCounterparty(row)
+      row.own_transfer ||
+      row.proposal_review ||
+      row.proposals?.blik ||
+      row.proposals?.mcc ||
+      visibleCounterparty(row)
     );
   }
 
@@ -271,6 +278,7 @@
   function resetResults() {
     selections.clear();
     confirmedBlikPairs.clear();
+    confirmedTransfers.clear();
     review = null;
     filter = 'attention';
     page = 1;
@@ -290,6 +298,36 @@
       } else {
         report(cause);
       }
+    }
+  }
+
+  async function repairTransfer(plan: api.OwnTransfer, keep: number, duplicate?: number) {
+    if (!statement || !account || busy) return;
+    const previewId = statement.id;
+    const accountId = account;
+    busy = true;
+    error = '';
+    notice = '';
+    try {
+      const result = await api.repairOwnTransfer(previewId, {
+        account_id: accountId,
+        operation_key: plan.operation_key,
+        revision: plan.revision,
+        keep_id: keep,
+        duplicate_id: duplicate
+      });
+      confirmedTransfers.set(plan.operation_key, result.kept_id);
+      notice = result.marked_id
+        ? `Marked #${result.marked_id} as a duplicate. It still affects the balance.`
+        : `Verified transfer #${result.kept_id}.`;
+      await loadComparison(previewId, accountId);
+    } catch (cause) {
+      confirmedTransfers.delete(plan.operation_key);
+      await loadComparison(previewId, accountId);
+      report(cause);
+    } finally {
+      balanceRevision += 1;
+      busy = false;
     }
   }
 
@@ -579,7 +617,7 @@
             {/each}
           </dl>
           {#if review?.account}
-            {#key `${statement.id}:${review.account.id}`}
+            {#key `${statement.id}:${review.account.id}:${balanceRevision}`}
               <DailyBalanceChart
                 previewId={statement.id}
                 accountId={review.account.id}
@@ -867,6 +905,19 @@
               </div>
               {#if row.proposal_review}
                 <p class="text-sm">{row.proposal_review}</p>
+              {/if}
+              {#if row.own_transfer}
+                {@const plan = row.own_transfer}
+                <OwnTransferCard
+                  {plan}
+                  amount={displayAmount(row.amount.replace(/^-/, ''))}
+                  currency={row.currency}
+                  page={row.bank[0].page}
+                  {busy}
+                  confirmedKeep={confirmedTransfers.get(plan.operation_key)}
+                  transactionHref={(id) => transactionLink(review?.firefly_url, id)}
+                  repair={(keep, duplicate) => void repairTransfer(plan, keep, duplicate)}
+                />
               {/if}
               {#if row.proposals && (row.proposals.blik || row.proposals.mcc || counterparty)}
                 {@const proposal = row.proposals}
