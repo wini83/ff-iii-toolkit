@@ -13,6 +13,7 @@ from ff_iii_luciferin.services.transactions import fetch_transactions_with_stats
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from services.domain.transaction import TxTag
 from services.reconciliation.alior_matching import (
     AliorOperationsComparison,
     compare_alior_operations,
@@ -20,7 +21,7 @@ from services.reconciliation.alior_matching import (
 from services.reconciliation.alior_pdf import AliorStatement
 from services.reconciliation.alior_proposals import add_alior_proposals
 from services.reconciliation.alior_transfers import add_own_transfers
-from services.reconciliation.matching import account_number
+from services.reconciliation.matching import account_movement, account_number
 
 
 class ReviewAccount(BaseModel):
@@ -58,6 +59,8 @@ class BalanceMovement(BaseModel):
     firefly: Decimal
     currency: str
     difference: Decimal
+    tagged_movement: Decimal | None = None
+    difference_without_tagged: Decimal | None = None
 
 
 class DailyBalance(BaseModel):
@@ -304,11 +307,25 @@ async def compare_alior_statement(
     if opening.difference is not None and closing.difference is not None:
         bank_movement = statement.closing_balance - statement.opening_balance
         change_in_difference = closing.difference - opening.difference
+        tagged = [
+            account_movement(tx, account_id)
+            for tx in live
+            if TxTag.duplicate_delete in tx.tags
+            and statement.date_from <= tx.date <= statement.date_to
+            and tx.currency.code == statement.currency
+        ]
+        tagged_movement = sum(
+            (movement for movement in tagged if movement is not None), Decimal(0)
+        )
         balance_movement = BalanceMovement(
             bank=bank_movement,
             firefly=bank_movement - change_in_difference,
             currency=statement.currency,
             difference=change_in_difference,
+            tagged_movement=tagged_movement or None,
+            difference_without_tagged=change_in_difference + tagged_movement
+            if tagged_movement
+            else None,
         )
     return AliorReview(
         accounts=options,

@@ -1,5 +1,7 @@
 """Build read-only correction proposals from an Alior comparison."""
 
+import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from decimal import Decimal
@@ -23,6 +25,7 @@ from services.reconciliation.alior_matching import (
     has_matching_transfer_title,
 )
 from services.reconciliation.alior_pdf import AliorOperation
+from services.reconciliation.alior_transfers import transfer_candidate_revision
 from services.reconciliation.matching import UNKNOWN_ACCOUNTS, normalize_title
 from services.statement_counterparties import (
     NON_COUNTERPARTY_TYPES,
@@ -49,6 +52,22 @@ _BLIK_COMPANY_SUFFIX = re.compile(
     r" (?:ltd\.?|limited|sp\. z o\.o\.|spółka z ograniczoną odpowiedzialnością)$"
 )
 _BLIK_BRAND_SEPARATORS = str.maketrans("", "", " -")
+
+
+def proposal_revision(
+    bank: AliorOperation, proposal: AliorTransactionProposals, tx: SimplifiedTx
+) -> str:
+    data = json.dumps(
+        [
+            transfer_candidate_revision(tx),
+            tx.source_account.name if tx.source_account else None,
+            tx.destination_account.name if tx.destination_account else None,
+            bank.description,
+            proposal.model_dump(mode="json", exclude={"revision"}),
+        ],
+        sort_keys=True,
+    )
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def _mcc_proposal(code: str, tags: list[str]) -> AliorMccProposal | None:
@@ -615,3 +634,9 @@ def add_alior_proposals(
                 proposal.creation_group = None
                 proposal.requires_pair_confirmation = False
                 proposal.requires_name_confirmation = False
+
+    for row in rows:
+        if (proposal := row.proposals) is not None:
+            proposal.revision = proposal_revision(
+                row.bank[0], proposal, txs[proposal.transaction_id]
+            )

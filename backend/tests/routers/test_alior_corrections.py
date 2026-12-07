@@ -1,0 +1,212 @@
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from ff_iii_luciferin.api import FireflyAPIError
+from ff_iii_luciferin.domain.models import AccountBalance, SimplifiedAccount
+from ff_iii_luciferin.services.transactions import FetchTransactionsStats
+
+from api.routers import alior_review as router
+from services.reconciliation import alior_review as review_service
+from services.reconciliation.alior_corrections import WriteUnverified, expense_account
+from services.reconciliation.alior_pdf import AliorStatement
+from tests.routers.test_alior_review import ROOT, application
+from tests.services.test_alior_matching import operation
+from tests.services.test_alior_proposals import PAYMENT, SHOP, payment
+from tests.services.test_reconciliation import ASSET, DAY
+
+
+def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
+    monkeypatch,
+):
+    async def exercise():
+        entries = {
+            tx_id: payment(tx_id, amount=Decimal(17 + tx_id)) for tx_id in (1, 2, 3)
+        }
+        statement = AliorStatement(
+            "0" * 26,
+            "PLN",
+            DAY,
+            DAY,
+            Decimal("100"),
+            Decimal("43"),
+            tuple(operation(PAYMENT, str(-tx.amount)) for tx in entries.values()),
+        )
+        owner, preview_id = uuid4(), uuid4()
+        once_unreadable = False
+        account = SimplifiedAccount(19, "shop.example", "expense", active=True)
+        accounts = [
+            SimplifiedAccount(ASSET.id, "Alior", "asset", iban=ASSET.iban, active=True)
+        ]
+        markers = set()
+
+        @asynccontextmanager
+        async def lock(*args, **kwargs):
+            yield
+
+        async def preview(key, user):
+            if key != preview_id or user != owner:
+                raise router.PreviewNotFound()
+            return SimpleNamespace(statement=statement)
+
+        async def set_marker(key, value, *, nx):
+            assert value == "pending" and nx
+            if key in markers:
+                return False
+            markers.add(key)
+            return True
+
+        async def delete_marker(key):
+            markers.discard(key)
+
+        store = SimpleNamespace(
+            get=preview,
+            redis=SimpleNamespace(lock=lock, set=set_marker, delete=delete_marker),
+        )
+        app = application(store)
+        firefly = AsyncMock()
+
+        async def create_account(**kwargs):
+            assert kwargs == {"name": account.name, "account_type": "expense"}
+            accounts.append(account)
+            raise FireflyAPIError("Lost create response")
+
+        async def get_transaction(tx_id):
+            nonlocal once_unreadable
+            if tx_id == 2 and once_unreadable:
+                once_unreadable = False
+                raise FireflyAPIError("Lost read-back")
+            return entries[tx_id]
+
+        async def update_transaction(tx_id, update, **kwargs):
+            nonlocal once_unreadable
+            assert kwargs == {"apply_rules": False, "fire_webhooks": False}
+            assert update.destination_id == account.id
+            entries[tx_id] = replace(
+                entries[tx_id],
+                description=update.description,
+                notes=update.notes,
+                tags=update.tags,
+                destination_account=replace(SHOP, id=account.id, name=account.name),
+            )
+            if tx_id == 2:
+                once_unreadable = True
+                raise FireflyAPIError("Lost write response")
+            return entries[tx_id]
+
+        async def fetch(*args, **kwargs):
+            return list(entries.values()), FetchTransactionsStats()
+
+        firefly.fetch_accounts.side_effect = lambda **kwargs: accounts
+        firefly.get_account_balance.side_effect = lambda account_id, on_date: (
+            AccountBalance(
+                account_id,
+                Decimal("43") if on_date == DAY else Decimal("100"),
+                "PLN",
+                on_date,
+            )
+        )
+        firefly.get_transaction.side_effect = get_transaction
+        firefly.update_transaction.side_effect = update_transaction
+        firefly.create_account.side_effect = create_account
+        monkeypatch.setattr(router, "review_client", lambda: firefly)
+        monkeypatch.setattr(review_service, "fetch_transactions_with_stats", fetch)
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"x-test-user": str(owner)},
+        ) as api:
+            path = f"{ROOT}/{preview_id}"
+
+            async def proposals():
+                response = await api.get(f"{path}/comparison")
+                assert response.status_code == 200
+                return {
+                    row["proposals"]["transaction_id"]: row["proposals"]
+                    for row in response.json()["comparison"]["rows"]
+                    if row["proposals"]
+                }
+
+            async def apply(selections, preview_path=path):
+                return await api.post(
+                    f"{preview_path}/corrections",
+                    json={"account_id": ASSET.id, "selections": selections},
+                )
+
+            original = await proposals()
+            selections = [
+                {
+                    "transaction_id": tx_id,
+                    "revision": original[tx_id]["revision"],
+                    "enrich_blik": True,
+                    "create_expense_account": True,
+                }
+                for tx_id in entries
+            ]
+            assert (await apply(selections, f"{ROOT}/{uuid4()}")).status_code == 404
+            stale = [*selections[:2], {**selections[2], "revision": "0" * 64}]
+            assert (await apply(stale)).status_code == 409
+            firefly.update_transaction.assert_not_awaited()
+
+            partial = await apply(selections)
+            assert partial.status_code == 200
+            assert [outcome["status"] for outcome in partial.json()["outcomes"]] == [
+                "applied",
+                "pending_verification",
+                "not_processed",
+            ]
+            assert (await apply(selections)).status_code == 409
+
+            fresh = await proposals()
+            assert set(fresh) == {3}
+            result = await apply(
+                [
+                    {
+                        "transaction_id": 3,
+                        "revision": fresh[3]["revision"],
+                        "enrich_blik": True,
+                        "account_id": account.id,
+                    }
+                ]
+            )
+            assert result.status_code == 200
+            assert result.json()["outcomes"][0]["status"] == "applied"
+            assert firefly.update_transaction.await_count == 3
+            firefly.create_account.assert_awaited_once()
+            for current in entries.values():
+                assert current.notes.count("Payment domain: shop.example") == 1
+                assert set(current.tags) == {"existing", "blik_done"}
+
+    asyncio.run(exercise())
+
+
+def test_retry_waits_for_an_unverified_account_creation():
+    async def exercise():
+        firefly = AsyncMock()
+        firefly.fetch_accounts.return_value = []
+        firefly.create_account.side_effect = FireflyAPIError("Lost create response")
+        redis = AsyncMock()
+        redis.set.side_effect = [True, False]
+
+        with pytest.raises(WriteUnverified, match="Could not verify"):
+            await expense_account(firefly, redis, "Shop.Example")
+        with pytest.raises(WriteUnverified, match="still unverified"):
+            await expense_account(firefly, redis, "shop.example")
+        assert redis.set.call_args_list[0] == redis.set.call_args_list[1]
+        firefly.create_account.assert_awaited_once()
+
+        firefly.fetch_accounts.return_value = [
+            SimplifiedAccount(19, "Shop.Example", "expense", active=True)
+        ]
+        assert await expense_account(firefly, redis, "Shop.Example") == 19
+        firefly.create_account.assert_awaited_once()
+        redis.delete.assert_awaited_once()
+
+    asyncio.run(exercise())

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -9,7 +9,7 @@
   import DailyBalanceChart from './DailyBalanceChart.svelte';
   import OwnTransferCard from './OwnTransferCard.svelte';
 
-  const pageSize = 50;
+  const pageSize = 12;
   const balanceIssues: Record<api.BalanceIssue, string> = {
     unavailable: 'Firefly balance unavailable',
     amount_missing: 'Missing Firefly amount',
@@ -102,6 +102,14 @@
   let clearing = $state(false);
   let error = $state('');
   let notice = $state('');
+  let applyingCorrections = $state(false);
+  let correctionOutcomes = $state<api.CorrectionOutcome[]>([]);
+  const correctionStatus: Record<api.CorrectionOutcome['status'], string> = {
+    applied: 'Applied',
+    rejected: 'Skipped',
+    pending_verification: 'Pending verification',
+    not_processed: 'Not processed'
+  };
   let balanceRevision = $state(0);
   const confirmedTransfers = new SvelteMap<string, number>();
   let unavailable = $state(false);
@@ -155,7 +163,7 @@
   });
   const selectedNewAccounts = $derived.by(() => {
     const groups = new Set<string>();
-    for (const row of proposalRows) {
+    for (const row of visibleRows) {
       const proposal = row.proposals;
       const group = proposal?.counterparty?.creation_group;
       if (proposal && group && selections.has(`account:${proposal.transaction_id}`)) {
@@ -182,6 +190,37 @@
           : grouped[filter]
   );
   const totalPages = $derived(Math.max(1, Math.ceil(filtered.length / pageSize)));
+
+  const visibleRows = $derived(filtered.slice((page - 1) * pageSize, page * pageSize));
+  const pageChoices = $derived.by(() => {
+    const choices = new Map<string, true | number>();
+    for (const row of visibleRows) {
+      for (const [key, value] of correctionChoices(row)) choices.set(key, value);
+    }
+    return choices;
+  });
+  const selectedCount = $derived(selections.size);
+
+  let previouslyVisible = new Set<api.OperationResult>();
+  $effect(() => {
+    const currentPage = visibleRows;
+    untrack(() => {
+      const currentIds = new Set(
+        currentPage.flatMap(({ proposals }) => (proposals ? [proposals.transaction_id] : []))
+      );
+      for (const id of confirmedBlikPairs) {
+        if (!currentIds.has(id)) confirmBlikPair(id, false);
+      }
+      for (const key of selections.keys()) {
+        if (!pageChoices.has(key)) selections.delete(key);
+      }
+      for (const row of currentPage) {
+        if (previouslyVisible.has(row)) continue;
+        for (const [key, value] of correctionChoices(row, true)) selections.set(key, value);
+      }
+      previouslyVisible = new Set(currentPage);
+    });
+  });
 
   function visibleCounterparty(row: api.OperationResult) {
     const counterparty = row.proposals?.counterparty;
@@ -230,33 +269,96 @@
     }
   }
 
-  function selectDefaults(operations: api.OperationResult[]) {
-    selections.clear();
-    confirmedBlikPairs.clear();
-    for (const { proposals } of operations) {
-      if (!proposals) continue;
-      const { transaction_id: id, blik, mcc, counterparty } = proposals;
-      if (mcc && !mcc.conflicting_tags?.length) selections.set(`mcc:${id}`, true);
-      if (proposals.requires_blik_pair_confirmation) continue;
-      if (blik && !blik.manual_reason) selections.set(`blik:${id}`, true);
-      if (
-        !counterparty ||
-        counterparty.has_existing_assignment ||
-        counterparty.requires_name_confirmation
-      )
-        continue;
+  function correctionChoices(row: api.OperationResult, defaults = false) {
+    const choices = new Map<string, true | number>();
+    if (!row.proposals) return choices;
+    const { transaction_id: id, blik, mcc, requires_blik_pair_confirmation: pair } = row.proposals;
+    const counterparty = visibleCounterparty(row);
+    const confirmed = confirmedBlikPairs.has(id);
+    if (mcc && !mcc.conflicting_tags?.length) choices.set(`mcc:${id}`, true);
+    if (blik && !blik.manual_reason && (!pair || (!defaults && confirmed))) {
+      choices.set(`blik:${id}`, true);
+    }
+    if (!counterparty || counterparty.has_existing_assignment) return choices;
+    if ((pair || counterparty.requires_pair_confirmation) && (defaults || !confirmed))
+      return choices;
+    const key = `account:${id}`;
+    if (counterparty.requires_name_confirmation && (defaults || !selections.has(key))) {
+      return choices;
+    }
+    const candidates = counterparty.candidates ?? [];
+    if (counterparty.allows_candidate_choice && candidates.length) {
+      const preferred = candidates.find(({ id }) => id === counterparty.preferred_account_id);
+      choices.set(key, preferred?.id ?? Math.min(...candidates.map(({ id }) => id)));
+    } else if (
+      (!counterparty.manual_reason || counterparty.requires_name_confirmation) &&
+      (counterparty.creation_group || candidates.length)
+    ) {
+      choices.set(key, true);
+    }
+    return choices;
+  }
 
-      const key = `account:${id}`;
-      const candidates = counterparty.candidates ?? [];
-      if (counterparty.allows_candidate_choice && candidates.length) {
-        const preferred = candidates.find(({ id }) => id === counterparty.preferred_account_id);
-        selections.set(key, preferred?.id ?? Math.min(...candidates.map(({ id }) => id)));
-      } else if (
-        !counterparty.manual_reason &&
-        (counterparty.creation_group || candidates.length)
-      ) {
-        selections.set(key, true);
+  function selectPage(checked: boolean) {
+    if (!checked) selections.clear();
+    else {
+      for (const [key, value] of pageChoices) {
+        if (!selections.has(key)) selections.set(key, value);
       }
+    }
+  }
+
+  async function applyPage() {
+    if (!statement || !account || busy || expired) return;
+    const selected: api.CorrectionSelection[] = [];
+    for (const { proposals } of visibleRows) {
+      if (!proposals?.revision) continue;
+      const id = proposals.transaction_id;
+      const accountChoice = selections.get(`account:${id}`);
+      const enrichBlik = selections.has(`blik:${id}`);
+      const addMcc = selections.has(`mcc:${id}`);
+      if (!accountChoice && !enrichBlik && !addMcc) continue;
+      selected.push({
+        transaction_id: id,
+        revision: proposals.revision,
+        enrich_blik: enrichBlik,
+        add_mcc: addMcc,
+        account_id:
+          typeof accountChoice === 'number'
+            ? accountChoice
+            : accountChoice
+              ? proposals.counterparty?.candidates?.[0]?.id
+              : undefined,
+        create_expense_account:
+          accountChoice === true && Boolean(proposals.counterparty?.creation_group),
+        confirm_pair: confirmedBlikPairs.has(id),
+        confirm_name: Boolean(accountChoice && proposals.counterparty?.requires_name_confirmation)
+      });
+    }
+    if (!selected.length) return;
+    busy = true;
+    applyingCorrections = true;
+    correctionOutcomes = [];
+    error = '';
+    notice = '';
+    const previewId = statement.id;
+    const accountId = account;
+    try {
+      correctionOutcomes = (await api.applyCorrections(previewId, accountId, selected)).outcomes;
+      await loadComparison(previewId, accountId);
+    } catch (cause) {
+      await loadComparison(previewId, accountId);
+      if (!(cause instanceof ApiError) || (cause.status ?? 500) >= 500) {
+        correctionOutcomes = selected.map(({ transaction_id }) => ({
+          transaction_id,
+          status: 'pending_verification'
+        }));
+      }
+      report(cause);
+    } finally {
+      balanceRevision += 1;
+      applyingCorrections = false;
+      busy = false;
     }
   }
 
@@ -279,6 +381,8 @@
     selections.clear();
     confirmedBlikPairs.clear();
     confirmedTransfers.clear();
+    correctionOutcomes = [];
+    previouslyVisible.clear();
     review = null;
     filter = 'attention';
     page = 1;
@@ -287,7 +391,10 @@
   async function loadComparison(previewId: string, selectedAccount?: number) {
     try {
       review = await api.getComparison(previewId, selectedAccount);
-      selectDefaults(review.comparison?.rows ?? []);
+      selections.clear();
+      confirmedBlikPairs.clear();
+      previouslyVisible.clear();
+      page = Math.min(page, totalPages);
       account = review.account?.id;
       await setUrl(previewId, selectedAccount === undefined ? undefined : account);
     } catch (cause) {
@@ -478,7 +585,7 @@
     >
       Clear my previews
     </button>
-    {#if busy}
+    {#if busy && !applyingCorrections}
       <span class="self-center text-sm" role="status">
         {clearing ? 'Clearing statement previews…' : 'Loading statement review…'}
       </span>
@@ -505,6 +612,21 @@
   {#if expired}<p class="alert alert-warning" role="alert">
       Preview expired or unavailable. Upload the PDF again.
     </p>{/if}
+
+  {#if correctionOutcomes.length}
+    <section aria-label="Correction results" class="border-base-300 rounded-box border p-3 text-sm">
+      <h4 class="font-semibold">Correction results</h4>
+      <ul class="mt-1 space-y-1">
+        {#each correctionOutcomes as result (result.transaction_id)}
+          <li>
+            Firefly #{result.transaction_id} · {correctionStatus[result.status]}
+            {#if result.detail}
+              · {result.detail}{/if}
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   {#if statement && !expired}
     <section class="space-y-3" aria-labelledby="statement-details">
@@ -665,6 +787,22 @@
                     <td>{movement.firefly} {movement.currency}</td>
                     <td>{@render balanceDifference(movement.difference, movement.currency)}</td>
                   </tr>
+                  {#if movement.tagged_movement && movement.difference_without_tagged != null}
+                    <tr class="tabular-nums">
+                      <th scope="row">Excluding entries tagged do-usuniecia</th>
+                      <td>—</td>
+                      <td title="Net movement of tagged entries">
+                        {movement.tagged_movement}
+                        {movement.currency} tagged
+                      </td>
+                      <td>
+                        {@render balanceDifference(
+                          movement.difference_without_tagged,
+                          movement.currency
+                        )}
+                      </td>
+                    </tr>
+                  {/if}
                 {/if}
               {:else}
                 <tr>
@@ -759,9 +897,30 @@
             Show suggested changes to assigned counterparties
           </label>
         {/if}
-        {#if proposalRows.length}
+        {#if pageChoices.size || selectedCount}
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                class="checkbox checkbox-sm"
+                checked={pageChoices.size > 0 && selectedCount === pageChoices.size}
+                indeterminate={selectedCount > 0 && selectedCount < pageChoices.size}
+                disabled={busy || expired}
+                onchange={(event) => selectPage(event.currentTarget.checked)}
+              />
+              Select all corrections on this page
+            </label>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={busy || expired || !selectedCount}
+              onclick={applyPage}
+            >
+              {applyingCorrections ? 'Applying corrections…' : 'Apply selected corrections'}
+            </button>
+          </div>
           <p class="text-base-content/75 text-sm" role="status">
-            Selections are for review only. {items(selections.size, 'correction')} selected.
+            {items(selectedCount, 'correction')} selected.
             {#if selectedNewAccounts}
               {items(selectedNewAccounts, 'new expense account')} for the selected transactions.
             {/if}
@@ -775,7 +934,7 @@
         {/if}
 
         <div class="space-y-3">
-          {#each filtered.slice((page - 1) * pageSize, page * pageSize) as row (row)}
+          {#each visibleRows as row (row)}
             {@const kind = category(row)}
             {@const counterparty = visibleCounterparty(row)}
             {@const bankHasAccount = row.bank.some((operation) => operation.counterparty_account)}
@@ -921,9 +1080,11 @@
               {/if}
               {#if row.proposals && (row.proposals.blik || row.proposals.mcc || counterparty)}
                 {@const proposal = row.proposals}
+                {@const requiresPair =
+                  proposal.requires_blik_pair_confirmation ||
+                  counterparty?.requires_pair_confirmation}
                 {@const awaitingBlikConfirmation =
-                  proposal.requires_blik_pair_confirmation &&
-                  !confirmedBlikPairs.has(proposal.transaction_id)}
+                  requiresPair && !confirmedBlikPairs.has(proposal.transaction_id)}
                 <section
                   class="border-base-300 space-y-3 border-t pt-3"
                   aria-label="Proposed corrections"
@@ -931,11 +1092,12 @@
                   <h5 class="text-sm font-semibold">
                     Proposed corrections for Firefly #{proposal.transaction_id}
                   </h5>
-                  {#if proposal.requires_blik_pair_confirmation}
+                  {#if requiresPair}
                     <label class="flex items-center gap-2 text-sm font-medium">
                       <input
                         type="checkbox"
                         class="checkbox checkbox-sm"
+                        disabled={busy}
                         checked={confirmedBlikPairs.has(proposal.transaction_id)}
                         onchange={(event) =>
                           confirmBlikPair(proposal.transaction_id, event.currentTarget.checked)}
@@ -955,7 +1117,7 @@
                           <input
                             type="checkbox"
                             class="checkbox checkbox-sm"
-                            disabled={awaitingBlikConfirmation}
+                            disabled={busy || awaitingBlikConfirmation}
                             checked={selections.has(key)}
                             onchange={(event) => selectProposal(key, event.currentTarget.checked)}
                           />
@@ -989,6 +1151,7 @@
                           <input
                             type="checkbox"
                             class="checkbox checkbox-sm"
+                            disabled={busy}
                             checked={selections.has(key)}
                             onchange={(event) => selectProposal(key, event.currentTarget.checked)}
                           />
@@ -1013,7 +1176,7 @@
                             Choose the destination account
                             <select
                               class="select select-sm max-w-full"
-                              disabled={awaitingBlikConfirmation}
+                              disabled={busy || awaitingBlikConfirmation}
                               value={selections.get(key) ?? ''}
                               onchange={(event) => chooseAccount(key, event.currentTarget.value)}
                             >
@@ -1034,17 +1197,11 @@
                         {/if}
                       {/if}
                       {#if (group || target) && (!counterparty.manual_reason || (counterparty.requires_name_confirmation && group))}
-                        {#if counterparty.requires_pair_confirmation}
-                          <p>
-                            Confirm that both entries describe the same BLIK phone transfer before
-                            applying this correction.
-                          </p>
-                        {/if}
                         <label class="flex items-center gap-2 font-medium">
                           <input
                             type="checkbox"
                             class="checkbox checkbox-sm"
-                            disabled={awaitingBlikConfirmation}
+                            disabled={busy || awaitingBlikConfirmation}
                             checked={selections.has(key)}
                             onchange={(event) => selectProposal(key, event.currentTarget.checked)}
                           />
@@ -1081,7 +1238,7 @@
             <button
               type="button"
               class="btn btn-sm"
-              disabled={page === 1}
+              disabled={busy || page === 1}
               onclick={() => {
                 page -= 1;
               }}
@@ -1092,7 +1249,7 @@
             <button
               type="button"
               class="btn btn-sm"
-              disabled={page === totalPages}
+              disabled={busy || page === totalPages}
               onclick={() => {
                 page += 1;
               }}

@@ -69,6 +69,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   let augustReads = 0;
   let septemberReads = 0;
   let comparisons = 0;
+  let showPagedCorrections = false;
+  const appliedCorrections = new Set<number>();
   const transferActions: Array<'convert' | 'mark'> = [];
   let releaseRetry = () => {};
   const retryResponse = new Promise<void>((resolve) => {
@@ -152,6 +154,28 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
           transferActions.push('convert');
         }
         return route.fulfill({ json: { kept_id: 28, marked_id: action.duplicate_id ?? null } });
+      }
+      if (path === `${root}/${id}/corrections`) {
+        expect(route.request().method()).toBe('POST');
+        const { account_id, selections } = route.request().postDataJSON();
+        expect(account_id).toBe(9);
+        expect(selections).toEqual(
+          Array.from({ length: 8 }, (_, index) => ({
+            transaction_id: 105 + index,
+            revision: 'a'.repeat(64),
+            enrich_blik: false,
+            add_mcc: true,
+            create_expense_account: false,
+            confirm_pair: false,
+            confirm_name: false
+          }))
+        );
+        const outcomes = selections.map(({ transaction_id }: { transaction_id: number }) => {
+          if (transaction_id === 112) return { transaction_id, status: 'pending_verification' };
+          appliedCorrections.add(transaction_id);
+          return { transaction_id, status: 'applied' };
+        });
+        return route.fulfill({ json: { outcomes } });
       }
       if (path === `${root}/${id}/comparison`) {
         comparisons += 1;
@@ -424,7 +448,28 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                       }
                     ]
                   }
-                }
+                },
+                ...(showPagedCorrections
+                  ? Array.from({ length: 13 }, (_, index) => {
+                      const id = 100 + index;
+                      return {
+                        ...matchingCurrency,
+                        bank: [{ ...card, description: `Card payment ${id}` }],
+                        firefly: [{ ...importedCard, id }],
+                        amount: card.amount,
+                        status: 'confirmed',
+                        reason: 'card_merchant',
+                        proposals: appliedCorrections.has(id)
+                          ? undefined
+                          : {
+                              transaction_id: id,
+                              page: 5,
+                              revision: 'a'.repeat(64),
+                              mcc: { tag: 'mcc-5812' }
+                            }
+                      };
+                    })
+                  : [])
               ],
               skipped_multipart: 0,
               skipped_invalid: 0,
@@ -560,7 +605,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(destination.getByRole('option', { name: 'Example Vending (#32)' })).toBeAttached();
   await expect(destination).toHaveValue('32');
   await expect(
-    page.getByText('6 corrections selected. 2 new expense accounts for the selected transactions.')
+    page.getByText('5 corrections selected. 1 new expense account for the selected transactions.')
   ).toBeVisible();
   const confirmName = page.getByRole('checkbox', {
     name: 'Create expense account “example climb”'
@@ -568,7 +613,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(confirmName).not.toBeChecked();
   await confirmName.check();
   await expect(
-    page.getByText('7 corrections selected. 3 new expense accounts for the selected transactions.')
+    page.getByText('6 corrections selected. 2 new expense accounts for the selected transactions.')
   ).toBeVisible();
   await confirmName.uncheck();
   await destination.selectOption('31');
@@ -588,7 +633,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(create.nth(0)).toBeChecked();
   await expect(create.nth(1)).toBeChecked();
   await expect(
-    page.getByText('4 corrections selected. 2 new expense accounts for the selected transactions.')
+    page.getByText('3 corrections selected. 1 new expense account for the selected transactions.')
   ).toBeVisible();
   const manualBlik = cards.filter({
     has: page.getByRole('heading', { name: 'Proposed corrections for Firefly #33' })
@@ -609,7 +654,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await enrich.check();
   await assign.check();
   await expect(
-    page.getByText('6 corrections selected. 3 new expense accounts for the selected transactions.')
+    page.getByText('5 corrections selected. 2 new expense accounts for the selected transactions.')
   ).toBeVisible();
   await confirmPair.uncheck();
   await expect(enrich).not.toBeChecked();
@@ -651,19 +696,17 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   const confirmPhoneTransfer = cards.getByRole('checkbox', {
     name: 'Create expense account “example recipient”'
   });
-  await expect(confirmPhoneTransfer).toBeChecked();
-  await expect(
-    cards.getByText('Confirm that both entries describe the same BLIK phone transfer', {
-      exact: false
+  await expect(confirmPhoneTransfer).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Apply selected corrections' })).toHaveCount(0);
+  await cards
+    .getByRole('checkbox', {
+      name: 'Confirm these entries are the same BLIK payment'
     })
-  ).toBeVisible();
-  await confirmPhoneTransfer.uncheck();
-  await expect(
-    page.getByText('3 corrections selected. 1 new expense account for the selected transactions.')
-  ).toBeVisible();
+    .check();
+  await expect(confirmPhoneTransfer).not.toBeChecked();
   await confirmPhoneTransfer.check();
   await expect(
-    page.getByText('4 corrections selected. 2 new expense accounts for the selected transactions.')
+    page.getByText('1 correction selected. 1 new expense account for the selected transactions.')
   ).toBeVisible();
   expect(comparisons).toBe(comparisonsBeforeSelection);
 
@@ -715,6 +758,33 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   await expect(destination).toHaveValue('32');
   await expect(mcc).toBeChecked();
   expect(uploads).toBe(1);
+
+  showPagedCorrections = true;
+  await page.reload();
+  await page.getByRole('button', { name: 'Corrections (20)' }).click();
+  const selectPage = page.getByRole('checkbox', { name: 'Select all corrections on this page' });
+  const applyPage = page.getByRole('button', { name: 'Apply selected corrections' });
+  await expect(cards).toHaveCount(12);
+  await expect(selectPage).toBeChecked();
+  await selectPage.uncheck();
+  await expect(applyPage).toBeDisabled();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(cards).toHaveCount(8);
+  await expect(selectPage).toBeChecked();
+  await expect(page.getByText('8 corrections selected.')).toBeVisible();
+  await selectPage.uncheck();
+  await expect(
+    cards.getByRole('checkbox', { name: 'Add tag mcc-5812', checked: false })
+  ).toHaveCount(8);
+  await selectPage.check();
+  await expect(
+    cards.getByRole('checkbox', { name: 'Add tag mcc-5812', checked: true })
+  ).toHaveCount(8);
+  await applyPage.click();
+  const outcomes = page.getByRole('region', { name: 'Correction results' });
+  await expect(outcomes.getByText('Firefly #105 · Applied')).toBeVisible();
+  await expect(outcomes.getByText('Firefly #112 · Pending verification')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Corrections (13)' })).toBeVisible();
 
   previewLimitReached = true;
   await uploadInput.setInputFiles({
