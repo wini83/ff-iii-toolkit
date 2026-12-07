@@ -18,7 +18,6 @@ from services.reconciliation.alior_matching import (
 )
 from services.reconciliation.alior_proposals import proposal_revision
 from services.reconciliation.alior_transfers import transfer_candidate_revision
-from services.reconciliation.matching import normalize_title
 from services.statement_counterparties import assignment_restriction
 
 CORRECTIONS_PAGE_SIZE = 12
@@ -116,14 +115,13 @@ def validate_selection(
 
 
 async def expense_account(client: FireflyClient, redis: Redis, name: str) -> int:
-    key = normalize_title(name)
-    marker = f"ff-iii-toolkit:alior:expense:{hashlib.sha256(key.encode()).hexdigest()}"
+    marker = f"ff-iii-toolkit:alior:expense:{hashlib.sha256(name.encode()).hexdigest()}"
 
     async def find() -> int | None:
         matches = [
             account
             for account in await client.fetch_accounts(account_type="expense")
-            if account.type == "expense" and normalize_title(account.name) == key
+            if account.type == "expense" and account.name == name
         ]
         if not matches:
             return None
@@ -156,7 +154,7 @@ async def expense_account(client: FireflyClient, redis: Redis, name: str) -> int
         if (
             created.type == "expense"
             and created.active is True
-            and normalize_title(created.name) == key
+            and created.name == name
         ):
             return created.id
     if existing := await find():

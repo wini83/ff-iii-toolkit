@@ -156,7 +156,7 @@ def test_blik_matches_a_recipient_from_existing_enrichment_notes_against_the_pdf
 
     (new,) = propose([bank], [current])
     assert new.proposals.counterparty.new_account_name == "EXAMPLE BOOKS LTD"
-    assert new.proposals.counterparty.creation_group == "example books ltd"
+    assert new.proposals.counterparty.creation_group == "EXAMPLE BOOKS LTD"
 
     (ambiguous,) = propose([bank, bank], [current, replace(current, id=22)])
     assert not ambiguous.proposals
@@ -388,7 +388,7 @@ def test_card_account_choice_requires_exact_candidates_and_a_placeholder():
     assert [candidate.id for candidate in proposal.candidates] == [21, 22]
     assert proposal.manual_reason
     assert proposal.allows_candidate_choice
-    assert proposal.preferred_account_id == 21
+    assert proposal.preferred_account_id is None
 
     history = card_imported(
         "Example Vending 2",
@@ -397,10 +397,21 @@ def test_card_account_choice_requires_exact_candidates_and_a_placeholder():
         destination_account=replace(SHOP, id=22, name=accounts[1].name),
     )
     row, _ = propose([bank], [current, history], accounts)
-    assert row.proposals.counterparty.preferred_account_id == 22
+    assert row.proposals.counterparty.preferred_account_id is None
 
     duplicate = replace(history, tags=["do-usuniecia"])
     row, _ = propose([bank], [current, duplicate], accounts)
+    assert row.proposals.counterparty.preferred_account_id is None
+
+    distinct_names = [
+        accounts[0],
+        replace(accounts[1], name="Example Vending 2 Poznan POL"),
+    ]
+    (row,) = propose([bank], [current], distinct_names)
+    assert row.proposals.counterparty.preferred_account_id == 21
+    row, _ = propose([bank], [current, history], distinct_names)
+    assert row.proposals.counterparty.preferred_account_id == 22
+    row, _ = propose([bank], [current, duplicate], distinct_names)
     assert row.proposals.counterparty.preferred_account_id == 21
 
     (single,) = propose([bank], [current], accounts[:1])

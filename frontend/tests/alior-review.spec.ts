@@ -246,8 +246,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                     counterparty: {
                       evidence: 'Counterparty: example vending',
                       allows_candidate_choice: true,
-                      preferred_account_id: 32,
-                      manual_reason: 'Several Firefly accounts match this evidence.',
+                      manual_reason: 'Matching Firefly accounts differ only in letter case.',
                       candidates: [
                         { id: 31, name: 'EXAMPLE VENDING' },
                         { id: 32, name: 'Example Vending' }
@@ -603,7 +602,8 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   const destination = page.getByRole('combobox', { name: 'Choose the destination account' });
   await expect(destination.getByRole('option', { name: 'EXAMPLE VENDING (#31)' })).toBeAttached();
   await expect(destination.getByRole('option', { name: 'Example Vending (#32)' })).toBeAttached();
-  await expect(destination).toHaveValue('32');
+  await expect(destination).toHaveValue('');
+  await destination.selectOption('32');
   await expect(
     page.getByText('5 corrections selected. 1 new expense account for the selected transactions.')
   ).toBeVisible();
@@ -755,7 +755,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
   ).toBeVisible();
   await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
   await expect(attention).toHaveAttribute('aria-pressed', 'true');
-  await expect(destination).toHaveValue('32');
+  await expect(destination).toHaveValue('');
   await expect(mcc).toBeChecked();
   expect(uploads).toBe(1);
 

@@ -289,7 +289,10 @@
     const candidates = counterparty.candidates ?? [];
     if (counterparty.allows_candidate_choice && candidates.length) {
       const preferred = candidates.find(({ id }) => id === counterparty.preferred_account_id);
-      choices.set(key, preferred?.id ?? Math.min(...candidates.map(({ id }) => id)));
+      const selectedId = selections.get(key) ?? preferred?.id;
+      if (typeof selectedId === 'number' && candidates.some(({ id }) => id === selectedId)) {
+        choices.set(key, selectedId);
+      }
     } else if (
       (!counterparty.manual_reason || counterparty.requires_name_confirmation) &&
       (counterparty.creation_group || candidates.length)

@@ -427,8 +427,16 @@ def _counterparty_proposal(
         and manual_reason is None
         and restriction is None
     ) or (requires_name_confirmation and bool(targets))
+    target_names = {target.name for target in targets}
+    has_case_variants = len({name.casefold() for name in target_names}) < len(
+        target_names
+    )
     if len(targets) > 1 and not requires_name_confirmation:
-        manual_reason = manual_reason or "Several Firefly accounts match this evidence."
+        manual_reason = manual_reason or (
+            "Matching Firefly accounts differ only in letter case. Choose the destination account."
+            if has_case_variants and allows_candidate_choice
+            else "Several Firefly accounts match this evidence."
+        )
 
     manual_reason = manual_reason or restriction
     if (
@@ -459,13 +467,15 @@ def _counterparty_proposal(
         requires_name_confirmation=requires_name_confirmation,
         allows_candidate_choice=allows_candidate_choice,
         preferred_account_id=targets[0].id
-        if allows_candidate_choice and not requires_name_confirmation
+        if allows_candidate_choice
+        and not requires_name_confirmation
+        and not has_case_variants
         else None,
         candidates=sorted(
             targets, key=lambda account: (account.name.casefold(), account.id)
         ),
         new_account_name=new_name,
-        creation_group=normalize_title(new_name) if new_name else None,
+        creation_group=new_name,
         manual_reason=manual_reason,
     )
 

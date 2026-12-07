@@ -198,7 +198,7 @@ def test_retry_waits_for_an_unverified_account_creation():
         with pytest.raises(WriteUnverified, match="Could not verify"):
             await expense_account(firefly, redis, "Shop.Example")
         with pytest.raises(WriteUnverified, match="still unverified"):
-            await expense_account(firefly, redis, "shop.example")
+            await expense_account(firefly, redis, "Shop.Example")
         assert redis.set.call_args_list[0] == redis.set.call_args_list[1]
         firefly.create_account.assert_awaited_once()
 
@@ -208,5 +208,27 @@ def test_retry_waits_for_an_unverified_account_creation():
         assert await expense_account(firefly, redis, "Shop.Example") == 19
         firefly.create_account.assert_awaited_once()
         redis.delete.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+def test_expense_account_name_is_case_sensitive():
+    async def exercise():
+        firefly = AsyncMock()
+        redis = AsyncMock()
+        lower = SimplifiedAccount(19, "spotify", "expense", active=True)
+        upper = SimplifiedAccount(20, "SPOTIFY", "expense", active=True)
+        firefly.fetch_accounts.return_value = [lower, upper]
+
+        assert await expense_account(firefly, redis, "spotify") == 19
+        assert await expense_account(firefly, redis, "SPOTIFY") == 20
+        firefly.create_account.assert_not_awaited()
+
+        firefly.fetch_accounts.return_value = [upper]
+        firefly.create_account.return_value = lower
+        assert await expense_account(firefly, redis, "spotify") == 19
+        firefly.create_account.assert_awaited_once_with(
+            name="spotify", account_type="expense"
+        )
 
     asyncio.run(exercise())
