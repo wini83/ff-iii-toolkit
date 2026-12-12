@@ -619,6 +619,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/reconciliation/alior/previews/{preview_id}/corrections/progress/{progress_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Correction Progress */
+    get: operations['correction_progress_api_reconciliation_alior_previews__preview_id__corrections_progress__progress_id__get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/statement-counterparties/accounts': {
     parameters: {
       query?: never;
@@ -1321,6 +1338,8 @@ export interface components {
       counterparty_account_suffixes?: string[];
       /** Notes */
       notes?: string | null;
+      /** Tags */
+      tags?: string[];
     };
     /** AliorMccProposal */
     AliorMccProposal: {
@@ -4428,7 +4447,9 @@ export interface operations {
   apply_statement_corrections_api_reconciliation_alior_previews__preview_id__corrections_post: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'x-progress-id'?: string | null;
+      };
       path: {
         preview_id: string;
       };
@@ -4441,6 +4462,40 @@ export interface operations {
         'application/json': components['schemas']['CorrectionBatch'];
       };
     };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CorrectionResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  correction_progress_api_reconciliation_alior_previews__preview_id__corrections_progress__progress_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+        progress_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody?: never;
     responses: {
       /** @description Successful Response */
       200: {

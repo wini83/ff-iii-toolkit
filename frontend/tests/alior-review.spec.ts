@@ -155,13 +155,17 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
         }
         return route.fulfill({ json: { kept_id: 28, marked_id: action.duplicate_id ?? null } });
       }
+      if (path.includes('/corrections/progress/')) {
+        return route.fulfill({ json: { outcomes: [{ transaction_id: 143, status: 'applied' }] } });
+      }
       if (path === `${root}/${id}/corrections`) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         expect(route.request().method()).toBe('POST');
         const { account_id, selections } = route.request().postDataJSON();
         expect(account_id).toBe(9);
         expect(selections).toEqual(
           Array.from({ length: 8 }, (_, index) => ({
-            transaction_id: 105 + index,
+            transaction_id: 143 + index,
             revision: 'a'.repeat(64),
             enrich_blik: false,
             add_mcc: true,
@@ -171,7 +175,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
           }))
         );
         const outcomes = selections.map(({ transaction_id }: { transaction_id: number }) => {
-          if (transaction_id === 112) return { transaction_id, status: 'pending_verification' };
+          if (transaction_id === 150) return { transaction_id, status: 'pending_verification' };
           appliedCorrections.add(transaction_id);
           return { transaction_id, status: 'applied' };
         });
@@ -449,7 +453,7 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
                   }
                 },
                 ...(showPagedCorrections
-                  ? Array.from({ length: 13 }, (_, index) => {
+                  ? Array.from({ length: 51 }, (_, index) => {
                       const id = 100 + index;
                       return {
                         ...matchingCurrency,
@@ -761,10 +765,10 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
 
   showPagedCorrections = true;
   await page.reload();
-  await page.getByRole('button', { name: 'Corrections (20)' }).click();
+  await page.getByRole('button', { name: 'Corrections (58)' }).click();
   const selectPage = page.getByRole('checkbox', { name: 'Select all corrections on this page' });
   const applyPage = page.getByRole('button', { name: 'Apply selected corrections' });
-  await expect(cards).toHaveCount(12);
+  await expect(cards).toHaveCount(50);
   await expect(selectPage).toBeChecked();
   await selectPage.uncheck();
   await expect(applyPage).toBeDisabled();
@@ -781,10 +785,16 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     cards.getByRole('checkbox', { name: 'Add tag mcc-5812', checked: true })
   ).toHaveCount(8);
   await applyPage.click();
+  const progress = page.getByRole('dialog', { name: 'Applying corrections' });
+  await expect(progress).toBeVisible();
+  await expect(progress.getByText('1 of 8 transactions processed')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(progress).toBeVisible();
+  await expect(progress).not.toBeVisible();
   const outcomes = page.getByRole('region', { name: 'Correction results' });
-  await expect(outcomes.getByText('Firefly #105 · Applied')).toBeVisible();
-  await expect(outcomes.getByText('Firefly #112 · Pending verification')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Corrections (13)' })).toBeVisible();
+  await expect(outcomes.getByText('Firefly #143 · Applied')).toBeVisible();
+  await expect(outcomes.getByText('Firefly #150 · Pending verification')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Corrections (51)' })).toBeVisible();
 
   previewLimitReached = true;
   await uploadInput.setInputFiles({

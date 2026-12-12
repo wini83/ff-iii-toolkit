@@ -134,6 +134,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                         amount=Decimal("5"),
                         description="Extra",
                         notes="Invoice reference 17",
+                        tags=["booked", "mcc-5411"],
                     ),
                     transaction(
                         id=13,
@@ -220,6 +221,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                     "counterparty_name": SHOP.name,
                     "counterparty_account_suffixes": ["4321"],
                     "notes": "Invoice reference 17",
+                    "tags": ["booked", "mcc-5411"],
                 }
             ]
             card = by_status["review"]

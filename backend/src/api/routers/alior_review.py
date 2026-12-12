@@ -11,6 +11,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -28,6 +29,7 @@ from services.infrastructure.redis_previews import PreviewLimitReached, PreviewN
 from services.matching_cache.backend import MatchCacheUnavailable
 from services.reconciliation.alior_corrections import (
     ALIOR_WRITE_LOCK,
+    CORRECTIONS_TIMEOUT_SECONDS,
     CorrectionBatch,
     CorrectionResult,
     CorrectionsChanged,
@@ -351,11 +353,26 @@ async def apply_statement_corrections(
     user: User,
     store: Store,
     request: Request,
+    x_progress_id: Annotated[UUID | None, Header()] = None,
 ) -> CorrectionResult:
     entry = await owned_preview(store, preview_id, user)
     client = review_client()
+
+    async def progress(result: CorrectionResult) -> None:
+        if x_progress_id is not None:
+            with suppress(RedisError, TimeoutError):
+                async with asyncio.timeout(0.1):
+                    await store.redis.set(
+                        f"alior-corrections:{user}:{preview_id}:{x_progress_id}",
+                        result.model_dump_json(),
+                        ex=300,
+                    )
+
     try:
-        async with store.redis.lock(ALIOR_WRITE_LOCK, timeout=75, blocking=False):
+        # Include preview validation, progress checkpoints and cache invalidation.
+        async with store.redis.lock(
+            ALIOR_WRITE_LOCK, timeout=CORRECTIONS_TIMEOUT_SECONDS + 45, blocking=False
+        ):
             async with asyncio.timeout(20):
                 review = await compare_alior_statement(
                     client, entry.statement, account_id=body.account_id
@@ -365,6 +382,7 @@ async def apply_statement_corrections(
                 store.redis,
                 review.comparison.rows if review.comparison else [],
                 body.selections,
+                progress=progress if x_progress_id is not None else None,
             )
             if snapshot := getattr(request.app.state, "snapshot_store", None):
                 with suppress(RedisError, SnapshotStoreUnavailable, TimeoutError):
@@ -389,3 +407,23 @@ async def apply_statement_corrections(
         raise HTTPException(
             503, "Statement updates are temporarily unavailable."
         ) from exc
+
+
+@router.get("/previews/{preview_id}/corrections/progress/{progress_id}")
+async def correction_progress(
+    preview_id: UUID, progress_id: UUID, user: User, store: Store
+) -> CorrectionResult:
+    await owned_preview(store, preview_id, user)
+    try:
+        payload = await store.redis.get(
+            f"alior-corrections:{user}:{preview_id}:{progress_id}"
+        )
+    except RedisError as exc:
+        raise HTTPException(
+            503, "Correction progress is temporarily unavailable."
+        ) from exc
+    return (
+        CorrectionResult.model_validate_json(payload)
+        if payload
+        else CorrectionResult(outcomes=[])
+    )

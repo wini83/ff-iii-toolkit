@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import replace
 from typing import Literal
@@ -20,7 +21,8 @@ from services.reconciliation.alior_proposals import proposal_revision
 from services.reconciliation.alior_transfers import transfer_candidate_revision
 from services.statement_counterparties import assignment_restriction
 
-CORRECTIONS_PAGE_SIZE = 12
+CORRECTIONS_PAGE_SIZE = 50
+CORRECTIONS_TIMEOUT_SECONDS = 180
 ALIOR_WRITE_LOCK = "ff-iii-toolkit:alior-transfer-write"
 
 
@@ -240,6 +242,7 @@ async def apply_corrections(
     redis: Redis,
     rows: list[AliorOperationResult],
     selections: list[CorrectionSelection],
+    progress: Callable[[CorrectionResult], Awaitable[None]] | None = None,
 ) -> CorrectionResult:
     proposals = {row.proposals.transaction_id: row for row in rows if row.proposals}
     work: list[
@@ -262,7 +265,7 @@ async def apply_corrections(
 
     outcomes = []
     resolved_accounts: dict[str, int] = {}
-    deadline = asyncio.get_running_loop().time() + 40
+    deadline = asyncio.get_running_loop().time() + CORRECTIONS_TIMEOUT_SECONDS
     stopped = False
     for selection, row, proposal in work:
         tx_id = selection.transaction_id
@@ -324,4 +327,6 @@ async def apply_corrections(
                 detail=str(exc) if isinstance(exc, WriteUnverified) else None,
             )
         outcomes.append(outcome)
+        if progress is not None:
+            await progress(CorrectionResult(outcomes=outcomes))
     return CorrectionResult(outcomes=outcomes)

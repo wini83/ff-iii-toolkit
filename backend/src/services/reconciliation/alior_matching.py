@@ -75,6 +75,7 @@ class AliorFireflyOperation(BaseModel):
     counterparty_name: str | None = None
     counterparty_account_suffixes: list[str] = Field(default_factory=list)
     notes: str | None = None
+    tags: list[str] = Field(default_factory=list)
 
 
 class BookingDateDifference(BaseModel):
@@ -578,4 +579,5 @@ def _firefly_operation(
             {number[-4:] for number in _counterparty_numbers(reference, account)}
         ),
         notes=(tx.notes or "").strip() or None,
+        tags=tx.tags,
     )

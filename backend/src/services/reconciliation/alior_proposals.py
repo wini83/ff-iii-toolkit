@@ -345,6 +345,7 @@ def _counterparty_proposal(
         if eligible_counterparty(account, outgoing)
     ]
     exact_card_match = False
+    partial_card_choice = False
     shortened_card_name = False
     if merchant and evidence.kind == "card":
         statement_merchant = evidence.card_merchant or merchant
@@ -388,12 +389,15 @@ def _counterparty_proposal(
                 name = _card_display_name(evidence, short_name)
                 shortened_card_name = True
         if matches and not exact and not shortened_card_name:
+            partial_card_choice = manual_reason is None and bool(targets)
             manual_reason = manual_reason or "Only partial merchant names match."
 
     expected_type = "expense" if outgoing else "revenue"
+    numbered_account_choice = False
     if number and name:
         competing = {account.id for account in named if account.type == expected_type}
         if competing - {account.id for account in numbered}:
+            numbered_account_choice = manual_reason is None and bool(targets)
             manual_reason = (
                 manual_reason
                 or "The statement name and account number point to different accounts."
@@ -431,12 +435,21 @@ def _counterparty_proposal(
         and restriction is None
     )
     allows_candidate_choice = (
-        exact_card_match
-        and len(targets) > 1
-        and not has_existing_assignment
-        and manual_reason is None
-        and restriction is None
-    ) or (requires_name_confirmation and bool(targets))
+        (
+            exact_card_match
+            and len(targets) > 1
+            and not has_existing_assignment
+            and manual_reason is None
+            and restriction is None
+        )
+        or (
+            (partial_card_choice or numbered_account_choice)
+            and not inactive
+            and not has_existing_assignment
+            and restriction is None
+        )
+        or (requires_name_confirmation and bool(targets))
+    )
     target_names = {target.name for target in targets}
     has_case_variants = len({name.casefold() for name in target_names}) < len(
         target_names
@@ -477,9 +490,7 @@ def _counterparty_proposal(
         requires_name_confirmation=requires_name_confirmation,
         allows_candidate_choice=allows_candidate_choice,
         preferred_account_id=targets[0].id
-        if allows_candidate_choice
-        and not requires_name_confirmation
-        and not has_case_variants
+        if allows_candidate_choice and not requires_name_confirmation
         else None,
         candidates=sorted(
             targets, key=lambda account: (account.name.casefold(), account.id)

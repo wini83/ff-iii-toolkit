@@ -9,7 +9,7 @@
   import DailyBalanceChart from './DailyBalanceChart.svelte';
   import OwnTransferCard from './OwnTransferCard.svelte';
 
-  const pageSize = 12;
+  const pageSize = 50;
   const balanceIssues: Record<api.BalanceIssue, string> = {
     unavailable: 'Firefly balance unavailable',
     amount_missing: 'Missing Firefly amount',
@@ -94,6 +94,9 @@
 
   let fileInput: HTMLInputElement;
   let clearDialog: HTMLDialogElement;
+  let progressDialog: HTMLDialogElement;
+  let correctionTotal = $state(0);
+  let refreshingCorrections = $state(false);
   let files = $state<FileList>();
   let statement = $state<api.StatementPreview | null>(null);
   let review = $state<api.AliorReview | null>(null);
@@ -346,10 +349,32 @@
     notice = '';
     const previewId = statement.id;
     const accountId = account;
+    const progressId = crypto.randomUUID();
+    correctionTotal = selected.length;
+    refreshingCorrections = false;
+    progressDialog.showModal();
+    let polling = true;
+    const poll = async () => {
+      while (polling) {
+        try {
+          const progress = await api.getCorrectionProgress(previewId, progressId);
+          if (polling) correctionOutcomes = progress.outcomes;
+        } catch {
+          // The apply response remains authoritative when progress is unavailable.
+        }
+        if (polling) await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+    };
+    void poll();
     try {
-      correctionOutcomes = (await api.applyCorrections(previewId, accountId, selected)).outcomes;
+      const result = await api.applyCorrections(previewId, accountId, selected, progressId);
+      polling = false;
+      correctionOutcomes = result.outcomes;
+      refreshingCorrections = true;
       await loadComparison(previewId, accountId);
     } catch (cause) {
+      polling = false;
+      refreshingCorrections = true;
       await loadComparison(previewId, accountId);
       if (!(cause instanceof ApiError) || (cause.status ?? 500) >= 500) {
         correctionOutcomes = selected.map(({ transaction_id }) => ({
@@ -359,6 +384,9 @@
       }
       report(cause);
     } finally {
+      polling = false;
+      refreshingCorrections = false;
+      progressDialog.close();
       balanceRevision += 1;
       applyingCorrections = false;
       busy = false;
@@ -607,6 +635,34 @@
         <button class="btn btn-ghost">Cancel</button>
         <button class="btn btn-error" type="button" onclick={clearPreviews}>Clear previews</button>
       </form>
+    </div>
+  </dialog>
+
+  <dialog
+    class="modal"
+    bind:this={progressDialog}
+    aria-labelledby="correction-progress-title"
+    oncancel={(event) => event.preventDefault()}
+  >
+    <div class="modal-box space-y-4">
+      <h3 id="correction-progress-title" class="text-lg font-semibold">Applying corrections</h3>
+      <p role="status">
+        {refreshingCorrections
+          ? 'Refreshing transactions and balances…'
+          : `${correctionOutcomes.length} of ${correctionTotal} transactions processed`}
+      </p>
+      <progress
+        class="progress progress-primary w-full"
+        aria-label="Correction progress"
+        value={correctionOutcomes.length}
+        max={correctionTotal}
+      ></progress>
+      {#if !correctionOutcomes.length}
+        <p class="text-sm">Checking the selected corrections against Firefly…</p>
+      {:else}
+        {@const latest = correctionOutcomes[correctionOutcomes.length - 1]}
+        <p class="text-sm">Firefly #{latest.transaction_id} · {correctionStatus[latest.status]}</p>
+      {/if}
     </div>
   </dialog>
 
@@ -1019,6 +1075,17 @@
                             ? `Counterparty account ${accountSuffixes.map((suffix) => `•••• ${suffix}`).join(', ')}`
                             : 'Counterparty account unavailable'}
                         </p>
+                      {/if}
+                      {#if operation.tags?.length}
+                        <ul class="mt-1 flex flex-wrap gap-1" aria-label="Transaction tags">
+                          {#each operation.tags as tag}
+                            <li
+                              class="badge badge-sm badge-outline h-auto max-w-full py-1 wrap-anywhere whitespace-normal"
+                            >
+                              {tag}
+                            </li>
+                          {/each}
+                        </ul>
                       {/if}
                       {#if operation.notes}
                         <p class="text-base-content/70 text-xs wrap-anywhere whitespace-pre-wrap">

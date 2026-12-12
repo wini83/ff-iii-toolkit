@@ -45,6 +45,7 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
             SimplifiedAccount(ASSET.id, "Alior", "asset", iban=ASSET.iban, active=True)
         ]
         markers = set()
+        progress_payloads = {}
 
         @asynccontextmanager
         async def lock(*args, **kwargs):
@@ -55,7 +56,10 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
                 raise router.PreviewNotFound()
             return SimpleNamespace(statement=statement)
 
-        async def set_marker(key, value, *, nx):
+        async def set_marker(key, value, *, nx=False, ex=None):
+            if ex is not None:
+                progress_payloads[key] = value
+                return True
             assert value == "pending" and nx
             if key in markers:
                 return False
@@ -67,7 +71,12 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
 
         store = SimpleNamespace(
             get=preview,
-            redis=SimpleNamespace(lock=lock, set=set_marker, delete=delete_marker),
+            redis=SimpleNamespace(
+                lock=lock,
+                set=set_marker,
+                delete=delete_marker,
+                get=AsyncMock(side_effect=lambda key: progress_payloads.get(key)),
+            ),
         )
         app = application(store)
         firefly = AsyncMock()
@@ -134,10 +143,13 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
                     if row["proposals"]
                 }
 
+            progress_id = uuid4()
+
             async def apply(selections, preview_path=path):
                 return await api.post(
                     f"{preview_path}/corrections",
                     json={"account_id": ASSET.id, "selections": selections},
+                    headers={"X-Progress-ID": str(progress_id)},
                 )
 
             original = await proposals()
@@ -162,6 +174,17 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
                 "pending_verification",
                 "not_processed",
             ]
+            progress = await api.get(f"{path}/corrections/progress/{progress_id}")
+            assert progress.status_code == 200
+            assert [item["status"] for item in progress.json()["outcomes"]] == [
+                "applied",
+                "pending_verification",
+            ]
+            hidden = await api.get(
+                f"{path}/corrections/progress/{progress_id}",
+                headers={"x-test-user": str(uuid4())},
+            )
+            assert hidden.status_code == 404
             assert (await apply(selections)).status_code == 409
 
             fresh = await proposals()

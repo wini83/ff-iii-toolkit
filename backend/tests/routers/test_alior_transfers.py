@@ -39,6 +39,8 @@ TITLE = "spłata karty kredytowej 1234xxxxxxxx9876"
     [
         "two",
         "single",
+        "own-placeholder",
+        "own-ambiguous",
         "fx",
         "currency",
         "booking",
@@ -84,8 +86,22 @@ def test_credit_card_repair_uses_the_statement_account_and_verifies_writes(
                 tags=["imported"],
             ),
         }
-        if variant == "single":
+        if variant in {"single", "own-placeholder", "own-ambiguous"}:
             del entries[11]
+        if variant in {"own-placeholder", "own-ambiguous"}:
+            statement = replace(
+                statement,
+                operations=(
+                    replace(
+                        statement.operations[0],
+                        description=f"PRZELEW WŁASNY {ACCOUNT_NUMBER} Mariusz Wincior "
+                        "Nowa Bankowość Mobilna Przelew własny",
+                    ),
+                ),
+            )
+            entries[10] = replace(entries[10], description="Przelew własny")
+            if variant == "own-ambiguous":
+                entries[12] = replace(entries[10], id=12, transaction_journal_id=112)
         if variant == "booking":
             entries[11] = replace(entries[11], date=DAY + timedelta(days=1))
         if variant == "ambiguous":
@@ -230,7 +246,7 @@ def test_credit_card_repair_uses_the_statement_account_and_verifies_writes(
                 ] == [10]
                 return
 
-            if variant not in {"two", "single"}:
+            if variant not in {"two", "single", "own-placeholder"}:
                 assert plan["manual_reason"]
                 assert (
                     await api.post(f"{path}/own-transfers", json=request)
@@ -238,7 +254,7 @@ def test_credit_card_repair_uses_the_statement_account_and_verifies_writes(
                 firefly.update_transaction.assert_not_awaited()
                 return
 
-            if variant == "single":
+            if variant in {"single", "own-placeholder"}:
                 assert [candidate["id"] for candidate in plan["candidates"]] == [10]
                 response = await api.post(f"{path}/own-transfers", json=request)
                 assert response.status_code == 200, response.text
