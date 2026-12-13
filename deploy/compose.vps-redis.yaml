@@ -14,6 +14,7 @@ services:
     networks:
       - redis_private
   ff-iii-toolkit-api:
+    image: ghcr.io/wini83/ff-iii-toolkit-backend:${FF_III_TOOLKIT_VERSION:?Set FF_III_TOOLKIT_VERSION in .env}
     environment:
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -22,6 +23,8 @@ services:
     networks:
       - firefly_net
       - redis_private
+  ff-iii-toolkit-ui:
+    image: ghcr.io/wini83/ff-iii-toolkit-frontend:${FF_III_TOOLKIT_VERSION:?Set FF_III_TOOLKIT_VERSION in .env}
 
 networks:
   redis_private:
