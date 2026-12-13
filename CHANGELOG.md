@@ -6,6 +6,21 @@ The monorepo uses one product version for the backend and frontend. Component
 changelogs under `backend/` and `frontend/` remain available as historical
 records for releases before the migration.
 
+## v3.13.0 (2026-12-13)
+
+### Feat
+
+- **reconciliation**: let users pair grouped Alior operations (#209)
+- **reconciliation**: apply Alior corrections with live progress (#206)
+- **reconciliation**: repair own-account transfers from Alior statements (#204)
+- **reconciliation**: propose corrections from Alior statements (#203)
+
+### Fix
+
+- **reconciliation**: recognize Alior standing orders between own accounts (#210)
+- **ui**: restore transaction details in Categorize (#208)
+- **reconciliation**: let users confirm generic Alior BLIK pairs (#205)
+
 ## v3.12.0 (2026-12-06)
 
 ### Feat
