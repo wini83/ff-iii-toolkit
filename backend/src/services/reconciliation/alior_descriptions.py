@@ -39,6 +39,7 @@ _BLIK_PURCHASE_METADATA = re.compile(
     r"\bblik (?:"
     r"order [0-9]+ from\b"
     r"|/opt/[a-z0-9]+/{2,}(?= xx[0-9]+xx#)"
+    r"|payment-[0-9]+(?= *#{2,})"
     # Alior can print 11 hex digits in the last segment. The identifier only
     # marks where the recipient details end.
     r"|[0-9a-f]{8}(?:- *[0-9a-f]{4}){3}- *[0-9a-f]{11,12}(?= +#{2,})"

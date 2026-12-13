@@ -13,6 +13,7 @@ from services.domain.transaction import TxTag
 from services.mappers.firefly import tx_from_ff_tx
 from services.reconciliation.alior_descriptions import (
     AliorDescriptionEvidence,
+    has_matching_card_merchant,
     normalize_alior_description,
 )
 from services.reconciliation.alior_matching import (
@@ -281,7 +282,16 @@ def _counterparty_proposal(
 
     merchant = None
     domain = None
-    if outgoing and evidence.kind == "card" and evidence.card_merchant:
+    if (
+        evidence.kind == "card"
+        and evidence.card_merchant
+        and (
+            outgoing
+            or (
+                manual_reason is None and has_matching_card_merchant(evidence, imported)
+            )
+        )
+    ):
         merchant = imported.card_merchant or evidence.card_merchant
     elif outgoing and evidence.kind == "blik_online":
         domain = evidence.payment_domain
@@ -321,6 +331,9 @@ def _counterparty_proposal(
 
     named = by_name.get(normalize_title(name or ""), [])
     candidates = numbered if number else named
+    if not outgoing and merchant and evidence.card_merchant != merchant:
+        # A card credit can use either exact spelling, but only a revenue account.
+        candidates = [*candidates, *by_name.get(evidence.card_merchant or "", [])]
     if domain:
         recipient_key = normalize_title(blik_recipient) if blik_recipient else None
         historical = blik_history.get((domain, recipient_key), {})
@@ -347,7 +360,7 @@ def _counterparty_proposal(
     exact_card_match = False
     partial_card_choice = False
     shortened_card_name = False
-    if merchant and evidence.kind == "card":
+    if outgoing and merchant:
         statement_merchant = evidence.card_merchant or merchant
         matches = card_candidates(
             merchant, statement_merchant, expense_names, card_history

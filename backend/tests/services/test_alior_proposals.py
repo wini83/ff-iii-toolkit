@@ -2,12 +2,14 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
-from ff_iii_luciferin.domain.models import SimplifiedAccount
+from ff_iii_luciferin.domain.models import AccountType, SimplifiedAccount, TxType
 
 from services.reconciliation.alior_corrections import (
+    CorrectionsChanged,
     CorrectionSelection,
     validate_selection,
 )
+from services.reconciliation.alior_descriptions import normalize_alior_description
 from services.reconciliation.alior_proposals import add_alior_proposals
 from tests.services.test_alior_matching import (
     ACCOUNT_NUMBER,
@@ -18,7 +20,7 @@ from tests.services.test_alior_matching import (
     compare,
     operation,
 )
-from tests.services.test_reconciliation import SHOP, transaction
+from tests.services.test_reconciliation import ASSET, SHOP, transaction
 
 PLACEHOLDER = replace(SHOP, name="(unknown destination account)")
 PAYMENT = f"{BLIK} shop.example BPID:AB12"
@@ -365,6 +367,43 @@ def test_generic_online_blik_with_statement_merchant_requires_explicit_pair_conf
         assert unverified.proposals.counterparty.new_account_name is None
 
 
+def test_vinted_payment_can_enrich_a_raw_online_blik_after_pair_confirmation():
+    bank = operation(
+        f"{BLIK.upper()} {ACCOUNT_NUMBER} VINTED Purchase Vilnius Example Street "
+        "BLIK payment-1234567890###vinted.com/ WEB_PURCHASE",
+        "-7.59",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = payment(description=BLIK, amount=Decimal("7.59"), tags=["booked"])
+    account = SimplifiedAccount(21, "vinted.com", "expense", active=True)
+
+    evidence = normalize_alior_description(bank.description)
+    assert evidence.blik_recipient_details == "vinted purchase vilnius example street"
+    assert evidence.payment_reference is None
+
+    (row,) = propose([bank], [tx], [account])
+
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    proposal = row.proposals
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.manual_reason is None
+    assert "##vinted.com" in proposal.blik.description
+    assert "payment-1234567890" not in proposal.blik.description
+    assert proposal.counterparty.manual_reason is None
+    assert [candidate.id for candidate in proposal.counterparty.candidates] == [
+        account.id
+    ]
+    selection = CorrectionSelection(
+        transaction_id=tx.id,
+        revision=proposal.revision,
+        enrich_blik=True,
+        account_id=account.id,
+    )
+    with pytest.raises(CorrectionsChanged, match="Confirm the BLIK pair"):
+        validate_selection(selection, proposal)
+    validate_selection(selection.model_copy(update={"confirm_pair": True}), proposal)
+
+
 def test_distinct_pairs_at_the_same_merchant_share_one_new_account():
     rows = propose(
         [card_bank("ESUS"), replace(card_bank("ESUS"), amount=Decimal("-9"))],
@@ -412,6 +451,59 @@ def test_different_statement_account_numbers_block_creation_across_case_variants
         )
         assert counterparty.creation_group is None
         assert counterparty.new_account_name is None
+
+
+@pytest.mark.parametrize(
+    ("revenue_names", "expected_names", "can_apply"),
+    [
+        (["Allegro"], ["Allegro"], True),
+        (["Allegro Poznan POL"], ["Allegro Poznan POL"], True),
+        (["Allegro", "Allegro Poznan POL"], ["Allegro", "Allegro Poznan POL"], False),
+        (["Allegro Marketplace"], [], False),
+        ([], [], False),
+    ],
+)
+def test_positive_card_payment_only_suggests_exact_existing_revenue_accounts(
+    revenue_names, expected_names, can_apply
+):
+    bank = replace(card_bank("Allegro"), amount=Decimal("67.77"))
+    current = card_imported(
+        "Allegro",
+        amount=bank.amount,
+        type=TxType.DEPOSIT,
+        source_account=replace(
+            SHOP, type=AccountType.REVENUE, name="(unknown source account)"
+        ),
+        destination_account=ASSET,
+    )
+    accounts = [
+        SimplifiedAccount(20, "Allegro", "expense", active=True),
+        *(
+            SimplifiedAccount(i, name, "revenue", active=True)
+            for i, name in enumerate(revenue_names, 21)
+        ),
+    ]
+
+    (row,) = propose([bank], [current], accounts)
+
+    assert (row.status, row.reason) == ("confirmed", "card_merchant")
+    proposal = row.proposals
+    counterparty = proposal.counterparty
+    assert [candidate.name for candidate in counterparty.candidates] == expected_names
+    assert counterparty.new_account_name is None
+    assert not counterparty.allows_candidate_choice
+    if can_apply:
+        assert counterparty.manual_reason is None
+        validate_selection(
+            CorrectionSelection(
+                transaction_id=current.id,
+                revision=proposal.revision,
+                account_id=counterparty.candidates[0].id,
+            ),
+            proposal,
+        )
+    else:
+        assert counterparty.manual_reason
 
 
 def test_card_account_choice_requires_eligible_candidates_and_a_placeholder():
