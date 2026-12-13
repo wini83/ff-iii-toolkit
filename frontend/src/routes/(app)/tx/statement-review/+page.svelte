@@ -9,6 +9,7 @@
   import { fireflyTransactionLink as transactionLink } from '#lib/firefly.js';
   import DailyBalanceChart from './DailyBalanceChart.svelte';
   import OwnTransferCard from './OwnTransferCard.svelte';
+  import { hasTransferAction } from './own-transfer.js';
 
   const pageSize = 50;
   const balanceIssues: Record<api.BalanceIssue, string> = {
@@ -109,6 +110,7 @@
   let now = $state(Date.now());
   let filter = $state<Filter>('attention');
   let page = $state(1);
+  let onlyActionable = $state(false);
   let showExistingAssignments = $state(false);
   const selections = new SvelteMap<string, true | number>();
   const confirmedBlikPairs = new SvelteSet<number>();
@@ -179,7 +181,7 @@
         ? 'Balances match'
         : 'Balance comparison incomplete'
   );
-  const filtered = $derived(
+  const categoryRows = $derived(
     filter === 'attention'
       ? attention
       : filter === 'proposals'
@@ -188,6 +190,7 @@
           ? rows
           : grouped[filter]
   );
+  const filtered = $derived(onlyActionable ? categoryRows.filter(hasAction) : categoryRows);
   const totalPages = $derived(Math.max(1, Math.ceil(filtered.length / pageSize)));
 
   const visibleRows = $derived(filtered.slice((page - 1) * pageSize, page * pageSize));
@@ -200,24 +203,37 @@
   });
   const selectedCount = $derived(selections.size);
 
-  let previouslyVisible = new Set<api.OperationResult>();
+  let previouslyVisible = new Map<number, NonNullable<api.OperationResult['proposals']>>();
   $effect(() => {
     const currentPage = visibleRows;
     untrack(() => {
-      const currentIds = new Set(
-        currentPage.flatMap(({ proposals }) => (proposals ? [proposals.transaction_id] : []))
+      const currentProposals = new Map(
+        currentPage.flatMap(({ proposals }) =>
+          proposals ? [[proposals.transaction_id, proposals] as const] : []
+        )
       );
       for (const id of confirmedBlikPairs) {
-        if (!currentIds.has(id)) confirmBlikPair(id, false);
+        if (!currentProposals.has(id)) confirmBlikPair(id, false);
+      }
+      for (const [id, proposal] of currentProposals) {
+        const previous = previouslyVisible.get(id);
+        if (
+          previous &&
+          previous !== proposal &&
+          (!proposal.revision || previous.revision !== proposal.revision)
+        ) {
+          confirmBlikPair(id, false);
+          selections.delete(`mcc:${id}`);
+        }
       }
       for (const key of selections.keys()) {
         if (!pageChoices.has(key)) selections.delete(key);
       }
       for (const row of currentPage) {
-        if (previouslyVisible.has(row)) continue;
+        if (!row.proposals || previouslyVisible.has(row.proposals.transaction_id)) continue;
         for (const [key, value] of correctionChoices(row, true)) selections.set(key, value);
       }
-      previouslyVisible = new Set(currentPage);
+      previouslyVisible = currentProposals;
     });
   });
 
@@ -236,6 +252,43 @@
       row.proposals?.mcc ||
       visibleCounterparty(row)
     );
+  }
+
+  function hasAction(row: api.OperationResult): boolean {
+    const { pairing, manual_pair: manualPair, own_transfer: transfer, proposals } = row;
+    if (
+      manualPair ||
+      (pairing?.operation_indices.length && Object.keys(pairing.revisions ?? {}).length)
+    ) {
+      return true;
+    }
+    if (transfer && hasTransferAction(transfer, confirmedTransfers.get(transfer.operation_key))) {
+      return true;
+    }
+    const { blik, mcc } = proposals ?? {};
+    const counterparty = visibleCounterparty(row);
+    return Boolean(
+      (blik && !blik.manual_reason) ||
+      (mcc && !mcc.conflicting_tags?.length) ||
+      (counterparty && !counterparty.has_existing_assignment && counterpartyAction(counterparty))
+    );
+  }
+
+  function counterpartyAction(counterparty: NonNullable<ReturnType<typeof visibleCounterparty>>) {
+    if (
+      counterparty.manual_reason &&
+      counterparty.allows_candidate_choice &&
+      counterparty.candidates?.length
+    ) {
+      return 'choose';
+    }
+    if (
+      (counterparty.creation_group || counterparty.candidates?.length) &&
+      (!counterparty.manual_reason ||
+        (counterparty.requires_name_confirmation && counterparty.creation_group))
+    ) {
+      return 'select';
+    }
   }
 
   function toggleExistingAssignments(checked: boolean) {
@@ -341,7 +394,7 @@
     error = '';
     notice = '';
     try {
-      await loadComparison(statement.id, account, pairs);
+      await loadComparison(statement.id, account, pairs, true);
     } finally {
       busy = false;
     }
@@ -410,23 +463,21 @@
       polling = false;
       correctionOutcomes = result.outcomes;
       refreshingCorrections = true;
-      const revisions = new Map(
+      const updatedPairs = new Map(
         result.outcomes
-          .filter((outcome) => outcome.status === 'applied' && outcome.updated_pair_revision)
-          .map((outcome) => [outcome.transaction_id, outcome.updated_pair_revision])
+          .filter((outcome) => outcome.status === 'applied' && outcome.updated_manual_pair)
+          .map((outcome) => [outcome.transaction_id, outcome.updated_manual_pair])
       );
       await loadComparison(
         previewId,
         accountId,
-        manualPairs.map((pair) => ({
-          ...pair,
-          revision: revisions.get(pair.transaction_id) ?? pair.revision
-        }))
+        manualPairs.map((pair) => updatedPairs.get(pair.transaction_id) ?? pair),
+        true
       );
     } catch (cause) {
       polling = false;
       refreshingCorrections = true;
-      await loadComparison(previewId, accountId);
+      await loadComparison(previewId, accountId, manualPairs, true);
       if (!(cause instanceof ApiError) || (cause.status ?? 500) >= 500) {
         correctionOutcomes = selected.map(({ transaction_id }) => ({
           transaction_id,
@@ -475,15 +526,18 @@
   async function loadComparison(
     previewId: string,
     selectedAccount?: number,
-    pairs = selectedAccount === account ? manualPairs : []
+    pairs = selectedAccount === account ? manualPairs : [],
+    preserveChoices = false
   ) {
     try {
       review = await api.getComparison(previewId, selectedAccount, pairs);
-      selections.clear();
-      confirmedBlikPairs.clear();
+      if (!preserveChoices) {
+        selections.clear();
+        confirmedBlikPairs.clear();
+        previouslyVisible.clear();
+      }
       editingGroups.clear();
       pairingDrafts.clear();
-      previouslyVisible.clear();
       page = Math.min(page, totalPages);
       account = review.account?.id;
       if (review.dropped_manual_pairs) {
@@ -1007,6 +1061,18 @@
             All ({rows.length})
           </button>
         </div>
+        <label class="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            checked={onlyActionable}
+            onchange={(event) => {
+              onlyActionable = event.currentTarget.checked;
+              page = 1;
+            }}
+          />
+          Show only actionable operations
+        </label>
         {#if hasExistingAssignments}
           <label class="flex items-center gap-2 text-sm">
             <input
@@ -1380,11 +1446,12 @@
                     {@const key = `account:${proposal.transaction_id}`}
                     {@const group = counterparty.creation_group}
                     {@const target = counterparty.candidates?.[0]}
+                    {@const action = counterpartyAction(counterparty)}
                     <div class="space-y-1 text-sm">
                       {#if counterparty.manual_reason}
                         <p class="font-medium">Review counterparty assignment</p>
                         <p>{counterparty.manual_reason}</p>
-                        {#if counterparty.allows_candidate_choice && counterparty.candidates?.length}
+                        {#if action === 'choose'}
                           <label class="flex flex-col items-start gap-1">
                             Choose the destination account
                             <select
@@ -1394,7 +1461,7 @@
                               onchange={(event) => chooseAccount(key, event.currentTarget.value)}
                             >
                               <option value="">Select an account</option>
-                              {#each counterparty.candidates as candidate (candidate.id)}
+                              {#each counterparty.candidates ?? [] as candidate (candidate.id)}
                                 <option value={candidate.id}>
                                   {candidate.name} (#{candidate.id})
                                 </option>
@@ -1409,7 +1476,7 @@
                           </p>
                         {/if}
                       {/if}
-                      {#if (group || target) && (!counterparty.manual_reason || (counterparty.requires_name_confirmation && group))}
+                      {#if action === 'select'}
                         <label class="flex items-center gap-2 font-medium">
                           <input
                             type="checkbox"
@@ -1440,9 +1507,11 @@
             </article>
           {:else}
             <p class="text-base-content/70 text-sm" role="status">
-              {filter === 'attention'
-                ? 'No discrepancies or items to review.'
-                : 'No operations in this view.'}
+              {onlyActionable
+                ? 'No actionable operations in this view.'
+                : filter === 'attention'
+                  ? 'No discrepancies or items to review.'
+                  : 'No operations in this view.'}
             </p>
           {/each}
         </div>

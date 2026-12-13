@@ -18,6 +18,7 @@ from services.reconciliation.alior_matching import (
     AliorOperationResult,
     AliorTransactionProposals,
 )
+from services.reconciliation.alior_pairing import ManualPairContext
 from services.reconciliation.alior_proposals import proposal_revision
 from services.reconciliation.alior_transfers import transfer_candidate_revision
 from services.statement_counterparties import assignment_restriction
@@ -52,7 +53,7 @@ class CorrectionOutcome(BaseModel):
     transaction_id: int
     status: Literal["applied", "rejected", "pending_verification", "not_processed"]
     detail: str | None = None
-    updated_pair_revision: str | None = None
+    updated_manual_pair: AliorManualPair | None = None
 
 
 class CorrectionResult(BaseModel):
@@ -248,6 +249,7 @@ async def apply_corrections(
     rows: list[AliorOperationResult],
     selections: list[CorrectionSelection],
     progress: Callable[[CorrectionResult], Awaitable[None]] | None = None,
+    pairing_context: ManualPairContext | None = None,
 ) -> CorrectionResult:
     proposals = {row.proposals.transaction_id: row for row in rows if row.proposals}
     work: list[
@@ -328,12 +330,15 @@ async def apply_corrections(
                 after = await client.get_transaction(tx_id)
                 if not verified(current, after, update):
                     raise WriteUnverified("Could not verify the correction in Firefly.")
+            updated_pair = None
+            if row.manual_pair and pairing_context:
+                updated_pair = pairing_context.confirm(
+                    row.manual_pair.model_copy(
+                        update={"revision": transfer_candidate_revision(after)}
+                    )
+                )
             outcome = CorrectionOutcome(
-                transaction_id=tx_id,
-                status="applied",
-                updated_pair_revision=transfer_candidate_revision(after)
-                if row.manual_pair
-                else None,
+                transaction_id=tx_id, status="applied", updated_manual_pair=updated_pair
             )
         except CorrectionsChanged as exc:
             outcome = CorrectionOutcome(

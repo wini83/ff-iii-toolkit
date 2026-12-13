@@ -6,6 +6,7 @@ from calendar import monthrange
 from collections import defaultdict
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from ff_iii_luciferin.api import FireflyAPIError, FireflyClient
 from ff_iii_luciferin.domain.models import SimplifiedAccount
@@ -19,7 +20,11 @@ from services.reconciliation.alior_matching import (
     AliorOperationsComparison,
     compare_alior_operations,
 )
-from services.reconciliation.alior_pairing import apply_manual_pairs
+from services.reconciliation.alior_pairing import (
+    ManualPairContext,
+    apply_manual_pairs,
+    current_confirmed_pairs,
+)
 from services.reconciliation.alior_pdf import AliorStatement
 from services.reconciliation.alior_proposals import add_alior_proposals
 from services.reconciliation.alior_transfers import add_own_transfers
@@ -213,6 +218,7 @@ async def compare_alior_statement(
     statement: AliorStatement,
     *,
     account_id: int | None,
+    preview_id: UUID | None = None,
     manual_pairs: list[AliorManualPair] | None = None,
     require_current_pairs: bool = False,
 ) -> AliorReview:
@@ -261,6 +267,8 @@ async def compare_alior_statement(
             statement.currency,
         ),
     )
+    context = ManualPairContext(preview_id, account_id) if preview_id else None
+    requested_pairs = manual_pairs or []
     comparison = await run_in_threadpool(
         compare_alior_operations,
         statement,
@@ -269,12 +277,14 @@ async def compare_alior_statement(
         {account.id: account for account in all_accounts},
         skipped_multipart=stats.multipart,
         skipped_invalid=stats.invalid,
+        confirmed_pairs=current_confirmed_pairs(requested_pairs, live, context),
     )
     comparison.rows, dropped_manual_pairs = await run_in_threadpool(
         apply_manual_pairs,
         comparison.rows,
         live,
-        manual_pairs or [],
+        requested_pairs,
+        context=context,
         require_current=require_current_pairs,
     )
     await run_in_threadpool(add_alior_proposals, comparison.rows, live, all_accounts)

@@ -68,6 +68,7 @@ def test_blik_domain_and_reference_are_separate_from_transaction_type():
     assert statement == AliorDescriptionEvidence(
         "blik_online",
         payment_domain="sinsay.com",
+        payment_domain_from_statement_field=True,
         blik_recipient_details="sinsay.com 00-000",
         payment_reference="xx0000000000xx#1234 56",
         payment_reference_kind="order",
@@ -88,17 +89,128 @@ def test_blik_finds_recipient_details_before_a_split_identifier(last_segment):
     assert evidence.payment_domain == "travel.example"
 
 
-def test_blik_keeps_a_labelled_reference_without_guessing_a_conflicting_domain():
+def test_blik_keeps_a_labelled_reference_and_reads_the_final_domain():
     evidence = normalize_alior_description(
         "BLIK – płatność w internecie 11 2222 3333 4444 5555 6666 7777 "
         "broker.example BPID:AB12##www.shop.example WEB_PURCHASE"
     )
     assert evidence == AliorDescriptionEvidence(
         "blik_online",
-        has_conflicting_payment_domains=True,
+        payment_domain="shop.example",
+        payment_domain_from_statement_field=True,
         payment_reference="ab12",
         payment_reference_kind="bpid",
     )
+
+
+@pytest.mark.parametrize(
+    ("field", "domain", "invalid", "conflicting"),
+    [
+        ("www.wolczan ka.pl WEB_PURCHASE", "wolczanka.pl", False, False),
+        ("www.wolczan ka.pl/checkout WEB_PURCHASE", "wolczanka.pl", False, False),
+        ("www.wolczan WEB_PURCHASE", None, True, False),
+        ("www.wolczan ka.pl", None, True, False),
+        ("merchant.example additional text WEB_PURCHASE", None, True, False),
+        ("www.shop.example other.example WEB_PURCHASE", None, False, True),
+        (
+            "www.wolczan ka.pl##other.example WEB_PURCHASE",
+            "other.example",
+            False,
+            False,
+        ),
+        ("Amazon Marketplace PL#amazon.pl WEB_PURCHASE", "amazon.pl", False, False),
+        (
+            "Example Shop#www.shop.example/checkout WEB_PURCHASE",
+            "shop.example",
+            False,
+            False,
+        ),
+        (
+            "Example shop other.example#shop.example WEB_PURCHASE",
+            "shop.example",
+            False,
+            False,
+        ),
+        (
+            "dla UW-T eam.org Example Recipient#w Tpay.com# uw-team.org WEB_PURCHASE",
+            "uw-team.org",
+            False,
+            False,
+        ),
+        (
+            "Example shop#order#www.shop. example WEB_PURCHASE",
+            "shop.example",
+            False,
+            False,
+        ),
+        (
+            "Example shop#other.example#shop.example WEB_PURCHASE",
+            "shop.example",
+            False,
+            False,
+        ),
+        ("Example shop#amazon.pl opis WEB_PURCHASE", None, True, False),
+        ("Example shop#shop.example# WEB_PURCHASE", None, True, False),
+        ("http:/ /woblink.com/ WEB_PURCHASE", "woblink.com", False, False),
+        ("ht tp : / / wo blink.com / WEB_PURCHASE", "woblink.com", False, False),
+        (
+            "https://www. shop.example/checkout WEB_PURCHASE",
+            "shop.example",
+            False,
+            False,
+        ),
+        ("https://omnis-br.p rimo.exlibrisgrou WEB_PURCHASE", None, True, False),
+        ("https://shop.example opis/ WEB_PURCHASE", None, True, False),
+        (
+            "other.example#http:/ /woblink.com/ WEB_PURCHASE",
+            "woblink.com",
+            False,
+            False,
+        ),
+        (
+            "https://other.example/#http:/ /woblink.com/ WEB_PURCHASE",
+            "woblink.com",
+            False,
+            False,
+        ),
+    ],
+)
+def test_blik_domain_field_requires_a_complete_unambiguous_hostname(
+    field, domain, invalid, conflicting
+):
+    evidence = normalize_alior_description(
+        "BLIK - PŁATNOŚĆ W INTERNECIE 11 2222 3333 4444 5555 6666 7777 "
+        "PayU Example Street BLIK /OPT/X///// XX1234567890XX#Zamówien ie 12345"
+        f"##{field}"
+    )
+    assert evidence.payment_domain == domain
+    assert evidence.has_invalid_payment_domain is invalid
+    assert evidence.has_conflicting_payment_domains is conflicting
+
+
+def test_blik_domain_field_accepts_a_single_separator():
+    description = (
+        "BLIK - PŁATNOŚĆ W INTERNECIE 11 2222 3333 4444 5555 6666 7777 "
+        "Example Shop BLIK order#www. shop.example/checkout WEB_PURCHASE"
+    )
+    evidence = normalize_alior_description(description)
+    assert evidence.payment_domain == "shop.example"
+    assert evidence.payment_domain_from_statement_field
+
+
+def test_blik_online_marker_only_counts_in_structured_purchase_details():
+    host = "#online#za pisy.activenow.pl WEB_PURCHASE"
+    evidence = normalize_alior_description(
+        "BLIK - PŁATNOŚĆ W INTERNECIE 11 2222 3333 4444 5555 6666 7777 "
+        "PayU Example Street BLIK /OPT/X///// XX1234567890XX#Example shop" + host
+    )
+    assert evidence.payment_domain == "zapisy.activenow.pl"
+    assert evidence.payment_domain_from_online_field
+    assert evidence.payment_reference is None
+
+    unstructured = normalize_alior_description(f"BLIK - płatność w internecie;{host}")
+    assert unstructured.payment_domain is None
+    assert not unstructured.payment_domain_from_online_field
 
 
 def test_unrecognized_description_does_not_provide_evidence():

@@ -36,7 +36,7 @@ from services.reconciliation.alior_corrections import (
     apply_corrections,
 )
 from services.reconciliation.alior_matching import MAX_MANUAL_PAIRS, AliorManualPair
-from services.reconciliation.alior_pairing import ManualPairsChanged
+from services.reconciliation.alior_pairing import ManualPairContext, ManualPairsChanged
 from services.reconciliation.alior_pdf import (
     AliorOperation,
     AliorPdfParseError,
@@ -263,7 +263,11 @@ async def _comparison(
     client = review_client()
     try:
         review = await compare_alior_statement(
-            client, entry.statement, account_id=account_id, manual_pairs=manual_pairs
+            client,
+            entry.statement,
+            account_id=account_id,
+            preview_id=preview_id,
+            manual_pairs=manual_pairs,
         )
         return review.model_copy(update={"firefly_url": settings.FIREFLY_URL})
     except InvalidReviewAccount as exc:
@@ -409,6 +413,7 @@ async def apply_statement_corrections(
                     client,
                     entry.statement,
                     account_id=body.account_id,
+                    preview_id=preview_id,
                     manual_pairs=body.manual_pairs,
                     require_current_pairs=True,
                 )
@@ -418,6 +423,7 @@ async def apply_statement_corrections(
                 review.comparison.rows if review.comparison else [],
                 body.selections,
                 progress=progress if x_progress_id is not None else None,
+                pairing_context=ManualPairContext(preview_id, body.account_id),
             )
             if snapshot := getattr(request.app.state, "snapshot_store", None):
                 with suppress(RedisError, SnapshotStoreUnavailable, TimeoutError):

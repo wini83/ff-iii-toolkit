@@ -7,7 +7,12 @@ from decimal import Decimal
 import pytest
 from ff_iii_luciferin.domain.models import AccountType, Currency, SimplifiedAccount
 
-from services.reconciliation.alior_matching import compare_alior_operations
+from services.reconciliation.alior_matching import (
+    AliorManualPair,
+    Evidence,
+    _booking_components,
+    compare_alior_operations,
+)
 from services.reconciliation.alior_pdf import AliorOperation, AliorStatement
 from tests.services.test_reconciliation import ASSET, DAY, SHOP, transaction
 
@@ -29,7 +34,14 @@ def operation(description, amount="-18.00", *, counterparty=None):
     )
 
 
-def compare(operations, transactions, accounts=None, *, end=DAY + timedelta(days=3)):
+def compare(
+    operations,
+    transactions,
+    accounts=None,
+    *,
+    end=DAY + timedelta(days=3),
+    confirmed_pairs=None,
+):
     return compare_alior_operations(
         AliorStatement(
             "0" * 26, "PLN", DAY, end, Decimal("100"), Decimal("100"), tuple(operations)
@@ -39,6 +51,7 @@ def compare(operations, transactions, accounts=None, *, end=DAY + timedelta(days
         accounts or {},
         skipped_multipart=0,
         skipped_invalid=0,
+        confirmed_pairs=confirmed_pairs,
     ).rows
 
 
@@ -141,6 +154,32 @@ def test_different_comparable_blik_references_are_not_paired():
 
 
 @pytest.mark.parametrize(
+    ("candidates", "split"),
+    [
+        ([(11, 12), (11, 13), (11, 13)], True),
+        ([(11,), (11,), (12, 13)], False),
+    ],
+)
+def test_isolating_a_strong_pair_requires_a_complete_assignment_for_the_rest(
+    candidates, split
+):
+    edges: dict[int, dict[int, Evidence]] = {0: {10: "counterparty_account"}}
+    for bank_id, tx_ids in enumerate(candidates, 1):
+        edges[bank_id] = {10: "insufficient_evidence"}
+        edges[bank_id].update(dict.fromkeys(tx_ids, "generic_blik"))
+
+    components = [
+        (bank_ids, firefly_ids)
+        for bank_ids, firefly_ids, _ in _booking_components(edges)
+    ]
+
+    if split:
+        assert components == [([0], [10]), ([1, 2, 3], [11, 12, 13])]
+    else:
+        assert components == [([0, 1, 2, 3], [10, 11, 12, 13])]
+
+
+@pytest.mark.parametrize(
     ("bank_count", "status"), [(2, "balanced_group"), (1, "count_mismatch")]
 )
 def test_repeated_generic_blik_compares_counts_without_confirming_pairs(
@@ -152,6 +191,19 @@ def test_repeated_generic_blik_compares_counts_without_confirming_pairs(
     assert (row.status, row.reason) == (status, "generic_blik")
     assert len(row.bank) == bank_count
     assert len(row.firefly) == 2
+
+
+def test_restoring_one_card_pair_keeps_the_other_entry_unpaired():
+    bank = card_bank("Example Shop")
+    txs = [card_imported("Example Shop", id=i) for i in [1, 2]]
+    pair = AliorManualPair(operation_index=0, transaction_id=2, revision="a" * 64)
+
+    matched, remaining = compare([bank, bank], txs, confirmed_pairs=[pair])
+
+    assert matched.manual_pair == pair
+    assert remaining.status == "balanced_group"
+    assert remaining.pairing.operation_indices == [1]
+    assert [tx.id for tx in remaining.firefly] == [1]
 
 
 def test_blik_refund_is_distinct_from_purchase_even_with_the_same_sign_and_amount():
@@ -437,6 +489,48 @@ def test_p2p_description_can_match_with_a_different_firefly_account_number(
         destination_account=replace(SHOP, iban=OTHER_NUMBER),
     )
     assert [row.status for row in compare([bank], [tx])] == expected
+
+
+@pytest.mark.parametrize("duplicate_title", [False, True])
+def test_p2p_title_with_placeholder_can_disambiguate_an_equal_amount_card_payment(
+    duplicate_title,
+):
+    p2p = operation(
+        f"PRZELEW P2P {ACCOUNT_NUMBER} Odbiorca Przykładowy BLIK SŁAWOMIR",
+        "-10.00",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    card = replace(card_bank("TERMY MALTANSKIE 02"), amount=Decimal("-10"))
+    placeholder = replace(SHOP, name="(unknown destination account)", iban=OTHER_NUMBER)
+    imported_p2p = transaction(
+        id=11,
+        description="SŁAWOMIR",
+        amount=Decimal("10"),
+        destination_account=placeholder,
+    )
+    imported_card = card_imported(
+        "TERMY MALTANSKIE 02",
+        id=12,
+        amount=Decimal("10"),
+        destination_account=placeholder,
+    )
+    transactions = [imported_card, imported_p2p]
+    if duplicate_title:
+        transactions.append(replace(imported_p2p, id=13))
+
+    rows = compare([p2p, card], transactions)
+
+    if duplicate_title:
+        (row,) = rows
+        assert (row.status, row.reason) == ("review", "multiple_candidates")
+        assert [entry.id for entry in row.firefly] == [11, 12, 13]
+    else:
+        assert [
+            (row.bank, row.status, row.reason, row.firefly[0].id) for row in rows
+        ] == [
+            ([p2p], "confirmed", "exact_description", 11),
+            ([card], "confirmed", "card_merchant", 12),
+        ]
 
 
 def test_standing_order_to_own_account_matches_via_counterparty_number():

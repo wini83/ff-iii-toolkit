@@ -215,12 +215,15 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
     asyncio.run(exercise())
 
 
-def test_manual_pair_unlocks_only_its_corrections_and_rejects_stale_pairs(monkeypatch):
+@pytest.mark.parametrize("confirm_both", [False, True])
+def test_manual_pair_unlocks_only_its_corrections_and_rejects_stale_pairs(
+    monkeypatch, confirm_both
+):
     async def exercise():
         entries = {i: payment(i, description=BLIK, tags=[]) for i in (1, 2)}
         bank = (
-            operation(f"{BLIK} first.example"),
-            operation(f"{BLIK} second.example"),
+            operation(f"{BLIK} first.example BPID:AB12"),
+            operation(f"{BLIK} second.example BPID:CD34"),
         )
         statement = AliorStatement(
             "0" * 26, "PLN", DAY, DAY, Decimal("100"), Decimal("64"), bank
@@ -292,7 +295,9 @@ def test_manual_pair_unlocks_only_its_corrections_and_rejects_stale_pairs(monkey
             changed = await compare([pair])
             assert changed.status_code == 200
             matched, remaining = changed.json()["comparison"]["rows"]
-            assert matched["manual_pair"] == pair
+            confirmed = matched["manual_pair"]
+            assert {k: confirmed[k] for k in pair} == pair
+            assert confirmed["proof"]
             assert matched["reason"] == "manual_pair"
             assert matched["bank"][0]["description"] == bank[1].description
             assert remaining["pairing"]["operation_indices"] == [0]
@@ -302,6 +307,8 @@ def test_manual_pair_unlocks_only_its_corrections_and_rejects_stale_pairs(monkey
             assert "second.example" in proposal["blik"]["description"]
             assert not proposal["requires_blik_pair_confirmation"]
             firefly.update_transaction.assert_not_awaited()
+            invalid_proof = await compare([{**confirmed, "proof": "0" * 64}])
+            assert invalid_proof.json()["dropped_manual_pairs"] == 1
 
             unpaired = await compare([])
             assert unpaired.json()["comparison"]["rows"][0]["proposals"] is None
@@ -315,27 +322,49 @@ def test_manual_pair_unlocks_only_its_corrections_and_rejects_stale_pairs(monkey
             payload = {
                 "account_id": ASSET.id,
                 "selections": [selection],
-                "manual_pairs": [pair],
+                "manual_pairs": [confirmed],
             }
             stale = await api.post(f"{path}/corrections", json=payload)
             assert stale.status_code == 409
             firefly.update_transaction.assert_not_awaited()
-            refreshed = await compare([pair])
+            refreshed = await compare([confirmed])
             assert refreshed.json()["dropped_manual_pairs"] == 1
 
             entries[1] = original_tx
+            if confirm_both:
+                other = {
+                    "operation_index": 0,
+                    "transaction_id": 2,
+                    "revision": options["revisions"]["2"],
+                }
+                both = await compare([confirmed, other])
+                assert both.status_code == 200
+                assert both.json()["dropped_manual_pairs"] == 0
+                other_confirmed = next(
+                    row["manual_pair"]
+                    for row in both.json()["comparison"]["rows"]
+                    if row["manual_pair"]["transaction_id"] == 2
+                )
+                payload["manual_pairs"].append(other_confirmed)
             corrected = await api.post(f"{path}/corrections", json=payload)
             assert corrected.status_code == 200
             (outcome,) = corrected.json()["outcomes"]
             assert outcome["status"] == "applied"
-            assert outcome["updated_pair_revision"] != pair["revision"]
+            renewed = outcome["updated_manual_pair"]
+            assert renewed["revision"] != pair["revision"]
+            assert renewed["proof"] != confirmed["proof"]
             assert "second.example" in entries[1].description
+            assert "BPID:cd34" in entries[1].description
             assert entries[2].description == BLIK
             firefly.update_transaction.assert_awaited_once()
-            renewed = {**pair, "revision": outcome["updated_pair_revision"]}
-            after = await compare([renewed])
+            after = await compare([renewed, *payload["manual_pairs"][1:]])
             assert after.json()["dropped_manual_pairs"] == 0
-            assert after.json()["comparison"]["rows"][0]["manual_pair"] == renewed
+            refreshed_rows = after.json()["comparison"]["rows"]
+            assert refreshed_rows[0]["manual_pair"] == renewed
+            if confirm_both:
+                assert refreshed_rows[1]["manual_pair"] == other_confirmed
+            else:
+                assert refreshed_rows[1]["pairing"]["operation_indices"] == [0]
 
     asyncio.run(exercise())
 

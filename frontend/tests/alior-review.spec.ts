@@ -593,6 +593,23 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     duplicate.getByRole('link', { name: 'Open transaction #29 in Firefly' })
   ).toBeVisible();
 
+  const actionable = page.getByRole('checkbox', { name: 'Show only actionable operations' });
+  await expect(actionable).not.toBeChecked();
+  await actionable.check();
+  await expect(extra).toHaveCount(0);
+  await expect(cards.filter({ hasText: 'Missing operation' })).toHaveCount(0);
+  await expect(duplicate.getByLabel('Firefly entry to keep')).toBeVisible();
+  await expect(
+    cards
+      .filter({ has: page.getByRole('heading', { name: 'Proposed corrections for Firefly #33' }) })
+      .getByRole('checkbox', { name: 'Confirm these entries are the same BLIK payment' })
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Missing (1)' }).click();
+  await expect(page.getByText('No actionable operations in this view.')).toBeVisible();
+  await actionable.uncheck();
+  await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
+  await attention.click();
+
   const comparisonsBeforeSelection = comparisons;
   const showAssigned = page.getByRole('checkbox', {
     name: 'Show suggested changes to assigned counterparties'
@@ -862,7 +879,8 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
     operations: bank
   };
   const pair = { operation_index: 1, transaction_id: 21, revision: 'a'.repeat(64) };
-  const renewedRevision = 'c'.repeat(64);
+  const confirmedPair = { ...pair, proof: 'e'.repeat(64) };
+  const renewedPair = { ...pair, revision: 'c'.repeat(64), proof: 'd'.repeat(64) };
   let applied = false;
   let writes = 0;
   await page.route(
@@ -875,11 +893,11 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
       }
       if (url.pathname.endsWith('/comparison')) {
         const manual = route.request().method() === 'POST';
-        const activePair = { ...pair, revision: applied ? renewedRevision : pair.revision };
+        const activePair = applied ? renewedPair : confirmedPair;
         if (manual) {
           expect(route.request().postDataJSON()).toEqual({
             account_id: 9,
-            manual_pairs: [activePair]
+            manual_pairs: [applied ? renewedPair : pair]
           });
         }
         const group = {
@@ -921,7 +939,36 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
             account,
             accounts: [account],
             firefly_url: 'https://firefly.example/ledger',
-            comparison: { rows, skipped_invalid: 0, skipped_multipart: 0 }
+            comparison: {
+              rows: [
+                ...rows,
+                {
+                  currency: 'PLN',
+                  amount: '-20.00',
+                  status: 'balanced_group',
+                  reason: 'generic_blik',
+                  bank: [{ ...bank[0], description: 'BLIK - incomplete domain' }],
+                  firefly: [{ ...firefly[0], id: 35 }],
+                  proposal_review: 'The BLIK payment domain is incomplete or unreadable.'
+                },
+                {
+                  currency: 'PLN',
+                  amount: '-18.00',
+                  status: 'confirmed',
+                  reason: 'card_merchant',
+                  bank: [{ ...bank[0], description: 'Unrelated card payment' }],
+                  firefly: [{ ...firefly[0], id: 33 }],
+                  proposals: {
+                    transaction_id: 33,
+                    page: 5,
+                    revision: 'd'.repeat(64),
+                    mcc: { tag: 'mcc-5812' }
+                  }
+                }
+              ],
+              skipped_invalid: 0,
+              skipped_multipart: 0
+            }
           }
         });
       }
@@ -930,7 +977,7 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
       }
       if (url.pathname.endsWith('/corrections')) {
         const body = route.request().postDataJSON();
-        expect(body.manual_pairs).toEqual([pair]);
+        expect(body.manual_pairs).toEqual([confirmedPair]);
         expect(body.selections).toEqual([
           {
             transaction_id: 21,
@@ -946,9 +993,7 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
         applied = true;
         return route.fulfill({
           json: {
-            outcomes: [
-              { transaction_id: 21, status: 'applied', updated_pair_revision: renewedRevision }
-            ]
+            outcomes: [{ transaction_id: 21, status: 'applied', updated_manual_pair: renewedPair }]
           }
         });
       }
@@ -960,6 +1005,13 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
   const group = page.getByRole('article').filter({ hasText: 'Group counts agree' });
   const match = page.getByRole('article').filter({ hasText: 'Manually matched pair' });
   const selectSecond = group.getByLabel('Firefly match for Alior entry 2');
+  const unrelated = page.getByRole('checkbox', { name: 'Add tag mcc-5812' });
+  await expect(unrelated).toBeChecked();
+  const domainReview = page.getByText('The BLIK payment domain is incomplete or unreadable.');
+  await expect(domainReview).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Show only actionable operations' }).check();
+  await expect(domainReview).toHaveCount(0);
+  await unrelated.uncheck();
   await group.getByRole('button', { name: 'Match manually' }).click();
   await selectSecond.selectOption('21');
   await expect(
@@ -972,10 +1024,12 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
   ).toHaveAttribute('href', 'https://firefly.example/ledger/transactions/show/21');
   await expect(group).toContainText('First merchant');
   await expect(group).not.toContainText('Second merchant');
+  await expect(unrelated).not.toBeChecked();
   expect(writes).toBe(0);
 
   await match.getByRole('button', { name: 'Unpair entries' }).click();
   await expect(match).toHaveCount(0);
+  await expect(unrelated).not.toBeChecked();
   await expect(group).toContainText('Second merchant');
   await group.getByRole('button', { name: 'Match manually' }).click();
   await selectSecond.selectOption('21');
@@ -984,5 +1038,6 @@ test('manually pairs part of a group, unpairs it and uses the normal corrections
   await page.getByRole('button', { name: 'Apply selected corrections' }).click();
   await expect(page.getByRole('region', { name: 'Correction results' })).toContainText('Applied');
   await expect(match.getByRole('button', { name: 'Unpair entries' })).toBeEnabled();
+  await expect(unrelated).not.toBeChecked();
   expect(writes).toBe(1);
 });

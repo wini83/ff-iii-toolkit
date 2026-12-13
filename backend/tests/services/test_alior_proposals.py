@@ -7,6 +7,7 @@ from ff_iii_luciferin.domain.models import AccountType, SimplifiedAccount, TxTyp
 from services.reconciliation.alior_corrections import (
     CorrectionsChanged,
     CorrectionSelection,
+    transaction_update,
     validate_selection,
 )
 from services.reconciliation.alior_descriptions import normalize_alior_description
@@ -153,7 +154,8 @@ def test_blik_matches_a_recipient_from_existing_enrichment_notes_against_the_pdf
     shop = SimplifiedAccount(21, "Example Books Ltd", "expense", active=True)
     (row,) = propose([bank], [current], [shop])
     assert row.reason == "generic_blik"
-    assert row.proposals.blik is None
+    assert row.proposals.blik.description == f"{BLIK};##examplebooks.eu"
+    assert row.proposals.requires_blik_pair_confirmation
     account = row.proposals.counterparty
     assert account.manual_reason is None
     assert [candidate.id for candidate in account.candidates] == [shop.id]
@@ -163,8 +165,8 @@ def test_blik_matches_a_recipient_from_existing_enrichment_notes_against_the_pdf
     )
 
     (new,) = propose([bank], [current])
-    assert new.proposals.counterparty.new_account_name == "EXAMPLE BOOKS LTD"
-    assert new.proposals.counterparty.creation_group == "EXAMPLE BOOKS LTD"
+    assert new.proposals.counterparty.new_account_name == "examplebooks.eu"
+    assert new.proposals.counterparty.creation_group == "examplebooks.eu"
 
     (ambiguous,) = propose([bank, bank], [current, replace(current, id=22)])
     assert not ambiguous.proposals
@@ -241,7 +243,8 @@ def test_blik_matches_a_domain_from_existing_enrichment_notes_to_the_pdf():
     shop = SimplifiedAccount(21, "shop.example", "expense", active=True)
     (row,) = propose([bank], [current], [shop])
     assert row.reason == "generic_blik"
-    assert row.proposals.blik is None
+    assert row.proposals.blik.description == f"{BLIK};##shop.example"
+    assert row.proposals.requires_blik_pair_confirmation
     account = row.proposals.counterparty
     assert account.manual_reason is None
     assert [candidate.id for candidate in account.candidates] == [shop.id]
@@ -275,7 +278,8 @@ def test_blik_assigns_a_domain_account_when_the_pdf_confirms_a_named_recipient()
     )
     travel = SimplifiedAccount(21, "TRAVEL.EXAMPLE", "expense", active=True)
     (row,) = propose([bank], [current], [travel])
-    assert row.proposals.blik is None
+    assert row.proposals.blik.description == f"{BLIK};##travel.example"
+    assert row.proposals.requires_blik_pair_confirmation
     account = row.proposals.counterparty
     assert account.manual_reason is None
     assert [candidate.id for candidate in account.candidates] == [travel.id]
@@ -287,6 +291,119 @@ def test_blik_assigns_a_domain_account_when_the_pdf_confirms_a_named_recipient()
     mismatched = replace(current, notes=notes.replace("Hotel at", "Other seller at"))
     (unverified,) = propose([bank], [mismatched], [travel])
     assert unverified.proposals.counterparty.manual_reason
+
+
+@pytest.mark.parametrize(
+    ("amount", "statement_recipient", "metadata", "note_recipient", "domain"),
+    [
+        (
+            Decimal("20.30"),
+            '"PKP INFORMATYKA" SPÓŁKA Warszawa Example Street',
+            "BLIK Opłata za bilet 37b.024c03c8###www. bilkom.pl WEB_PURCHASE",
+            "PKP INFORMATYKA SPÓŁKA",
+            "bilkom.pl",
+        ),
+        (
+            Decimal("199.86"),
+            "BNP Paribas Bank Polska 01-211 Warszawa Example Street",
+            "BLIK Spłata raty R33R26- 12000500###www.b npparibas.pl WEB_PURCHASE",
+            "BNP Paribas Bank Polska",
+            "bnpparibas.pl",
+        ),
+        (
+            Decimal("313.90"),
+            "Amazon Marketplace Luxembourg Example Street 38",
+            "BLIK SampleOpaqueOperatorIdentifier ##Amazon Marketplace PL#amazon.pl WEB_PURCHASE",
+            "Amazon Marketplace",
+            "amazon.pl",
+        ),
+    ],
+)
+def test_legacy_blik_description_can_be_repaired_without_rewriting_notes(
+    amount, statement_recipient, metadata, note_recipient, domain
+):
+    bank = operation(
+        f"{BLIK} {ACCOUNT_NUMBER} {statement_recipient} {metadata}",
+        str(-amount),
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = payment(
+        description=f"{BLIK};Płatność BLIK w internecie",
+        amount=amount,
+        tags=["booked", "blik_done"],
+        notes=(
+            f"date: {bank.booking_date}\n"
+            f"amount: -{amount} PLN\ndetails: Płatność BLIK w internecie\n"
+            f"recipient: {note_recipient}\noperation_amount: -{amount} PLN"
+        ),
+    )
+    domain_account = SimplifiedAccount(21, domain, "expense", active=True)
+
+    (row,) = propose([bank], [tx], [domain_account])
+    proposal = row.proposals
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.description == f"{BLIK};##{domain}"
+    assert proposal.counterparty.candidates[0].id == domain_account.id
+    selection = CorrectionSelection(
+        transaction_id=tx.id,
+        revision=proposal.revision,
+        enrich_blik=True,
+        account_id=domain_account.id,
+    )
+    with pytest.raises(CorrectionsChanged, match="Confirm the BLIK pair"):
+        validate_selection(selection, proposal)
+    selection = selection.model_copy(update={"confirm_pair": True})
+    validate_selection(selection, proposal)
+    update = transaction_update(tx, selection, proposal, domain_account.id)
+    assert (update.description, update.destination_id) == (
+        f"{BLIK};##{domain}",
+        domain_account.id,
+    )
+    assert update.tags is None
+    assert update.notes is None
+
+    (new,) = propose([bank], [tx])
+    assert new.proposals.counterparty.new_account_name == domain
+
+    (after_description_only,) = propose(
+        [bank], [replace(tx, description=update.description)], [domain_account]
+    )
+    assert after_description_only.proposals.blik is None
+    assert after_description_only.proposals.counterparty.manual_reason is None
+    (after_description_without_account,) = propose(
+        [bank], [replace(tx, description=update.description)]
+    )
+    assert (
+        after_description_without_account.proposals.counterparty.new_account_name
+        == domain
+    )
+
+    for changed in (
+        replace(tx, notes=tx.notes.replace(note_recipient, "OTHER COMPANY")),
+        replace(tx, description=f"{BLIK};User-written notes"),
+    ):
+        (unverified,) = propose([bank], [changed], [domain_account])
+        assert unverified.proposals.blik is None
+
+    if domain == "bnpparibas.pl":
+        wrong_domain = replace(
+            bank, description=bank.description.replace("b npparibas.pl", "otherbank.pl")
+        )
+        (unverified,) = propose([wrong_domain], [tx], [domain_account])
+        assert unverified.proposals.blik is None
+        assert unverified.proposals.counterparty.manual_reason
+    if domain == "amazon.pl":
+        for label in ("Other Marketplace PL", "Amazon Marketplace DE", "Amazon"):
+            altered = replace(
+                bank,
+                description=bank.description.replace(
+                    "Amazon Marketplace PL#", f"{label}#"
+                ),
+            )
+            (unverified,) = propose([altered], [tx], [domain_account])
+            assert unverified.proposals.blik is None
+            assert unverified.proposals.counterparty.manual_reason
 
 
 def test_repeated_blik_and_conflicting_assignments_require_manual_review():
@@ -318,6 +435,134 @@ def test_unreferenced_or_conflicting_blik_domains_are_manual():
     )
     assert "domains" in conflict.proposals.blik.manual_reason
     assert conflict.proposals.counterparty.creation_group is None
+
+
+def test_enrichment_remains_available_after_isolating_an_equal_amount_transfer():
+    amount = Decimal("270")
+    transfer = operation(
+        f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Example Recipient Nowa Bankowość Mobilna "
+        "Obiady październik 2 026",
+        str(-amount),
+        counterparty=ACCOUNT_NUMBER,
+    )
+    blik = operation(
+        f"{BLIK} {OTHER_NUMBER} PayU Example Street "
+        "BLIK /OPT/X///// XX1234567890XX#Opłata z a wizytę##online.enel.pl WEB_PURCHASE",
+        str(-amount),
+        counterparty=OTHER_NUMBER,
+    )
+    recipient = replace(SHOP, id=23, name="Example Recipient", iban=ACCOUNT_NUMBER)
+    clinic = replace(SHOP, id=22, name="Example Clinic")
+    imported_transfer = transaction(
+        12,
+        description="Obiady październik 2026",
+        amount=amount,
+        destination_account=recipient,
+    )
+    imported_blik = payment(
+        11, description=BLIK, amount=amount, destination_account=clinic, tags=["booked"]
+    )
+    matching_accounts = [
+        SimplifiedAccount(
+            account.id, account.name, "expense", iban=account.iban, active=True
+        )
+        for account in (recipient, clinic)
+    ]
+
+    transfer_row, blik_row = propose(
+        [transfer, blik], [imported_blik, imported_transfer], matching_accounts
+    )
+
+    assert (transfer_row.status, transfer_row.reason) == (
+        "confirmed",
+        "counterparty_account",
+    )
+    assert [entry.id for entry in transfer_row.firefly] == [12]
+    assert (blik_row.status, blik_row.reason) == ("balanced_group", "generic_blik")
+    assert [entry.id for entry in blik_row.firefly] == [11]
+    proposal = blik_row.proposals
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.manual_reason is None
+    assert "##online.enel.pl" in proposal.blik.description
+    assert proposal.counterparty.has_existing_assignment
+    assert proposal.counterparty.new_account_name is None
+
+
+@pytest.mark.parametrize(
+    ("payment_metadata", "domain_field", "domain", "amount"),
+    [
+        (
+            "/OPT/X/////P24-A1B-C2D-E3F 12345678 #123456",
+            "##www.zalando.pl",
+            "zalando.pl",
+            "158.85",
+        ),
+        ("Unrecognized operator reference", "##www.zalando.pl", "zalando.pl", "158.85"),
+        (
+            "Unrecognized operator reference",
+            "##Amazon Marketplace PL#amazon.pl",
+            "amazon.pl",
+            "121.61",
+        ),
+        (
+            "/OPT/X/////P24-B2C-D3E-F4G Identyfi #kator transakcji: X1234567",
+            "##http:/ /woblink.com/",
+            "woblink.com",
+            "29.90",
+        ),
+        (
+            "/OPT/X/////TR-ABC- 12345678#dla UW-T eam.org Example Recipient#w Tpay.com",
+            "# uw-team.org",
+            "uw-team.org",
+            "35.00",
+        ),
+    ],
+)
+def test_structured_domain_allows_confirming_raw_blik_without_recognizing_the_reference(
+    payment_metadata, domain_field, domain, amount
+):
+    bank = operation(
+        f"{BLIK} {ACCOUNT_NUMBER} Example Merchant BLIK {payment_metadata}"
+        f"{domain_field} WEB_PURCHASE",
+        f"-{amount}",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = payment(description=BLIK, amount=Decimal(amount), tags=["booked"])
+    account = SimplifiedAccount(21, domain, "expense", active=True)
+    evidence = normalize_alior_description(bank.description)
+    assert evidence.payment_domain_from_statement_field
+    assert evidence.blik_recipient_details is None
+    assert evidence.payment_reference is None
+
+    (row,) = propose([bank], [tx], [account])
+
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    proposal = row.proposals
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.description == f"{BLIK};##{domain}"
+    assert [candidate.id for candidate in proposal.counterparty.candidates] == [
+        account.id
+    ]
+    selection = CorrectionSelection(
+        transaction_id=tx.id,
+        revision=proposal.revision,
+        enrich_blik=True,
+        account_id=account.id,
+    )
+    with pytest.raises(CorrectionsChanged, match="Confirm the BLIK pair"):
+        validate_selection(selection, proposal)
+    validate_selection(selection.model_copy(update={"confirm_pair": True}), proposal)
+
+    unlabelled = replace(
+        bank, description=bank.description.removesuffix(" WEB_PURCHASE")
+    )
+    (weak,) = propose([unlabelled], [tx], [account])
+    if weak.proposals is not None:
+        assert not weak.proposals.requires_blik_pair_confirmation
+        assert weak.proposals.blik.manual_reason
+
+    (ambiguous,) = propose([bank, bank], [tx, replace(tx, id=22)], [account])
+    assert ambiguous.proposals is None
 
 
 def test_generic_online_blik_with_statement_merchant_requires_explicit_pair_confirmation():
@@ -367,18 +612,43 @@ def test_generic_online_blik_with_statement_merchant_requires_explicit_pair_conf
         assert unverified.proposals.counterparty.new_account_name is None
 
 
-def test_vinted_payment_can_enrich_a_raw_online_blik_after_pair_confirmation():
+@pytest.mark.parametrize(
+    ("recipient", "metadata", "domain", "identifier"),
+    [
+        (
+            "VINTED Purchase Vilnius Example Street",
+            "BLIK payment-1234567890###vinted.com/ WEB_PURCHASE",
+            "vinted.com",
+            "payment-1234567890",
+        ),
+        (
+            "Cashbill eComm Example Street",
+            "BLIK /OPT/IU/sample9id///// sample9id# ##horyzont.net.pl WEB_PURCHASE",
+            "horyzont.net.pl",
+            "sample9id",
+        ),
+        (
+            "PayU Example Street",
+            "BLIK /OPT/X///// XX1234567890XX#Zamówien ie Wólczanka W12345"
+            "##www.wolczan ka.pl WEB_PURCHASE",
+            "wolczanka.pl",
+            "XX1234567890XX",
+        ),
+    ],
+)
+def test_payment_can_enrich_a_raw_online_blik_after_pair_confirmation(
+    recipient, metadata, domain, identifier
+):
     bank = operation(
-        f"{BLIK.upper()} {ACCOUNT_NUMBER} VINTED Purchase Vilnius Example Street "
-        "BLIK payment-1234567890###vinted.com/ WEB_PURCHASE",
+        f"{BLIK.upper()} {ACCOUNT_NUMBER} {recipient} {metadata}",
         "-7.59",
         counterparty=ACCOUNT_NUMBER,
     )
     tx = payment(description=BLIK, amount=Decimal("7.59"), tags=["booked"])
-    account = SimplifiedAccount(21, "vinted.com", "expense", active=True)
+    account = SimplifiedAccount(21, domain, "expense", active=True)
 
     evidence = normalize_alior_description(bank.description)
-    assert evidence.blik_recipient_details == "vinted purchase vilnius example street"
+    assert evidence.blik_recipient_details == recipient.casefold()
     assert evidence.payment_reference is None
 
     (row,) = propose([bank], [tx], [account])
@@ -387,8 +657,8 @@ def test_vinted_payment_can_enrich_a_raw_online_blik_after_pair_confirmation():
     proposal = row.proposals
     assert proposal.requires_blik_pair_confirmation
     assert proposal.blik.manual_reason is None
-    assert "##vinted.com" in proposal.blik.description
-    assert "payment-1234567890" not in proposal.blik.description
+    assert f"##{domain}" in proposal.blik.description
+    assert identifier not in proposal.blik.description
     assert proposal.counterparty.manual_reason is None
     assert [candidate.id for candidate in proposal.counterparty.candidates] == [
         account.id
@@ -402,6 +672,87 @@ def test_vinted_payment_can_enrich_a_raw_online_blik_after_pair_confirmation():
     with pytest.raises(CorrectionsChanged, match="Confirm the BLIK pair"):
         validate_selection(selection, proposal)
     validate_selection(selection.model_copy(update={"confirm_pair": True}), proposal)
+    (without_account,) = propose([bank], [tx])
+    assert without_account.proposals.counterparty.new_account_name == domain
+
+
+@pytest.mark.parametrize("with_reference", [False, True])
+def test_truncated_blik_domain_is_reported_without_proposing_a_write(with_reference):
+    bank = operation(
+        f"{BLIK} {ACCOUNT_NUMBER} PayU Example Street "
+        "BLIK /OPT/X///// XX1234567890XX#Zamówienie W12345"
+        f"{' BPID:AB12' if with_reference else ''}##www.wolczan WEB_PURCHASE",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    current = payment(
+        description=f"{BLIK} ##shop.example BPID:AB12" if with_reference else BLIK
+    )
+    (row,) = propose([bank], [current])
+    reason = "The BLIK payment domain is incomplete or unreadable."
+    if with_reference:
+        assert row.proposals is not None
+        assert row.proposals.blik.manual_reason == reason
+        assert row.proposals.blik.description is None
+        assert row.proposals.counterparty is None
+    else:
+        assert row.proposal_review == reason
+        assert row.proposals is None
+
+
+def test_blik_online_field_can_enrich_the_description_but_does_not_assign_the_platform():
+    amount = Decimal("402.50")
+    bank = operation(
+        f"{BLIK} {ACCOUNT_NUMBER} PayU Example Street "
+        "BLIK /OPT/X///// XX1234567890XX#Example Gym - Opłata"
+        "#online#za pisy.activenow.pl WEB_PURCHASE",
+        str(-amount),
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = payment(description=BLIK, amount=amount, tags=["booked"])
+    platform = SimplifiedAccount(21, "zapisy.activenow.pl", "expense", active=True)
+
+    (row,) = propose([bank], [tx], [platform])
+
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    proposal = row.proposals
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.description == f"{BLIK};##zapisy.activenow.pl"
+    assert proposal.blik.manual_reason is None
+    assert proposal.counterparty.manual_reason == (
+        "Verify the merchant in Firefly before assigning a counterparty."
+    )
+    assert not proposal.counterparty.candidates
+    assert proposal.counterparty.new_account_name is None
+    selection = CorrectionSelection(
+        transaction_id=tx.id,
+        revision=proposal.revision,
+        enrich_blik=True,
+    )
+    with pytest.raises(CorrectionsChanged, match="Confirm the BLIK pair"):
+        validate_selection(selection, proposal)
+    selection = selection.model_copy(update={"confirm_pair": True})
+    validate_selection(selection, proposal)
+    with pytest.raises(CorrectionsChanged, match="no longer a valid candidate"):
+        validate_selection(
+            selection.model_copy(update={"account_id": platform.id}), proposal
+        )
+    with pytest.raises(CorrectionsChanged, match="expense account proposal changed"):
+        validate_selection(
+            selection.model_copy(update={"create_expense_account": True}), proposal
+        )
+
+    (after,) = propose(
+        [bank],
+        [
+            replace(
+                tx, description=proposal.blik.description, tags=["booked", "blik_done"]
+            )
+        ],
+        [platform],
+    )
+    assert after.proposals.blik is None
+    assert not after.proposals.counterparty.candidates
+    assert after.proposals.counterparty.new_account_name is None
 
 
 def test_distinct_pairs_at_the_same_merchant_share_one_new_account():

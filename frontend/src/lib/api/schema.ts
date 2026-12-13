@@ -1350,6 +1350,8 @@ export interface components {
       transaction_id: number;
       /** Revision */
       revision: string;
+      /** Proof */
+      proof?: string | null;
     };
     /** AliorMccProposal */
     AliorMccProposal: {
@@ -1961,8 +1963,7 @@ export interface components {
       status: 'applied' | 'rejected' | 'pending_verification' | 'not_processed';
       /** Detail */
       detail?: string | null;
-      /** Updated Pair Revision */
-      updated_pair_revision?: string | null;
+      updated_manual_pair?: components['schemas']['AliorManualPair'] | null;
     };
     /** CorrectionResult */
     CorrectionResult: {
