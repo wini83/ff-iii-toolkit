@@ -14,11 +14,16 @@ from ff_iii_luciferin.services.transactions import FetchTransactionsStats
 
 from api.routers import alior_review as router
 from services.reconciliation import alior_review as review_service
-from services.reconciliation.alior_corrections import WriteUnverified, expense_account
+from services.reconciliation.alior_corrections import (
+    CorrectionSelection,
+    WriteUnverified,
+    apply_corrections,
+    expense_account,
+)
 from services.reconciliation.alior_pdf import AliorStatement
 from tests.routers.test_alior_review import ROOT, application
 from tests.services.test_alior_matching import operation
-from tests.services.test_alior_proposals import PAYMENT, SHOP, payment
+from tests.services.test_alior_proposals import PAYMENT, SHOP, payment, propose
 from tests.services.test_reconciliation import ASSET, DAY
 
 
@@ -206,6 +211,54 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
             for current in entries.values():
                 assert current.notes.count("Payment domain: shop.example") == 1
                 assert set(current.tags) == {"existing", "blik_done"}
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("status_code", [400, 422])
+def test_rejected_transaction_update_does_not_stop_the_batch(status_code):
+    async def exercise():
+        entries = {
+            tx_id: payment(tx_id, amount=Decimal(17 + tx_id)) for tx_id in (1, 2)
+        }
+        rows = propose(
+            [operation(PAYMENT, str(-tx.amount)) for tx in entries.values()],
+            list(entries.values()),
+        )
+        proposals = {row.proposals.transaction_id: row.proposals for row in rows}
+
+        async def update_transaction(tx_id, update, **kwargs):
+            if tx_id == 1:
+                raise FireflyAPIError("Validation failed", status_code=status_code)
+            entries[tx_id] = replace(
+                entries[tx_id],
+                description=update.description,
+                notes=update.notes,
+                tags=update.tags,
+            )
+
+        firefly = AsyncMock()
+        firefly.get_transaction.side_effect = entries.__getitem__
+        firefly.update_transaction.side_effect = update_transaction
+        result = await apply_corrections(
+            firefly,
+            AsyncMock(),
+            rows,
+            [
+                CorrectionSelection(
+                    transaction_id=tx_id,
+                    revision=proposals[tx_id].revision,
+                    enrich_blik=True,
+                )
+                for tx_id in entries
+            ],
+        )
+        assert [(item.transaction_id, item.status) for item in result.outcomes] == [
+            (1, "rejected"),
+            (2, "applied"),
+        ]
+        assert "blik_done" not in entries[1].tags
+        assert "blik_done" in entries[2].tags
 
     asyncio.run(exercise())
 

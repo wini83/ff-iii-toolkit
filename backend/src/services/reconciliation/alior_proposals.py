@@ -653,7 +653,10 @@ def add_alior_proposals(
                 if evidence.kind == "domestic_transfer"
                 else ""
             )
-            creations[counterparty.creation_group].append((number, counterparty))
+            # Compare evidence across spelling variants without changing the new account name.
+            creations[normalize_title(counterparty.creation_group)].append(
+                (number, counterparty)
+            )
 
     for group in creations.values():
         if len({number for number, _ in group if number}) > 1:

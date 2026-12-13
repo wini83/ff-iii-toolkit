@@ -223,3 +223,4 @@ deploy/backend.env
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+input/*.pdf

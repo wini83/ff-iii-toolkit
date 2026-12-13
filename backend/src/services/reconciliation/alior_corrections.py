@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from dataclasses import replace
 from typing import Literal
 
@@ -307,10 +306,16 @@ async def apply_corrections(
                         raise CorrectionsChanged("The Firefly transaction changed.")
                 update = transaction_update(current, selection, proposal, target)
                 write_started = True
-                with suppress(FireflyAPIError):
+                try:
                     await client.update_transaction(
                         tx_id, update, apply_rules=False, fire_webhooks=False
                     )
+                except FireflyAPIError as exc:
+                    if exc.status_code in {400, 422}:
+                        raise CorrectionsChanged(
+                            "Firefly rejected the transaction correction."
+                        ) from exc
+                    # Firefly may have committed the update before the response failed.
                 after = await client.get_transaction(tx_id)
                 if not verified(current, after, update):
                     raise WriteUnverified("Could not verify the correction in Firefly.")

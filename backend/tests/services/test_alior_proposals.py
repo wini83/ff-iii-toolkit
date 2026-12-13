@@ -12,6 +12,7 @@ from services.reconciliation.alior_proposals import add_alior_proposals
 from tests.services.test_alior_matching import (
     ACCOUNT_NUMBER,
     BLIK,
+    OTHER_NUMBER,
     card_bank,
     card_imported,
     compare,
@@ -379,6 +380,38 @@ def test_distinct_pairs_at_the_same_merchant_share_one_new_account():
     assert {item.new_account_name for item in counterparty} == {"ESUS"}
     assert {item.creation_group for item in counterparty} == {"ESUS"}
     assert all(item.manual_reason is None for item in counterparty)
+
+
+def test_different_statement_account_numbers_block_creation_across_case_variants():
+    rows = propose(
+        [
+            operation(
+                f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Example Shop "
+                "Nowa bankowość mobilna Faktura 123",
+                counterparty=ACCOUNT_NUMBER,
+            ),
+            operation(
+                f"PRZELEW KRAJOWY {OTHER_NUMBER} EXAMPLE SHOP "
+                "Nowa bankowość mobilna Faktura 456",
+                "-19",
+                counterparty=OTHER_NUMBER,
+            ),
+        ],
+        [
+            payment(1, description="Faktura 123"),
+            payment(2, description="Faktura 456", amount=Decimal("19")),
+        ],
+    )
+
+    assert len(rows) == 2
+    for row in rows:
+        counterparty = row.proposals.counterparty
+        assert (
+            counterparty.manual_reason
+            == "This name appears with different account numbers."
+        )
+        assert counterparty.creation_group is None
+        assert counterparty.new_account_name is None
 
 
 def test_card_account_choice_requires_eligible_candidates_and_a_placeholder():

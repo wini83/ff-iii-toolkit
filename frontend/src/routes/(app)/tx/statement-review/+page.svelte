@@ -349,12 +349,10 @@
     notice = '';
     const previewId = statement.id;
     const accountId = account;
-    const progressId = crypto.randomUUID();
     correctionTotal = selected.length;
     refreshingCorrections = false;
-    progressDialog.showModal();
     let polling = true;
-    const poll = async () => {
+    const poll = async (progressId: string) => {
       while (polling) {
         try {
           const progress = await api.getCorrectionProgress(previewId, progressId);
@@ -365,8 +363,10 @@
         if (polling) await new Promise((resolve) => setTimeout(resolve, 700));
       }
     };
-    void poll();
     try {
+      const progressId = globalThis.crypto?.randomUUID?.();
+      progressDialog.showModal();
+      if (progressId) void poll(progressId);
       const result = await api.applyCorrections(previewId, accountId, selected, progressId);
       polling = false;
       correctionOutcomes = result.outcomes;
