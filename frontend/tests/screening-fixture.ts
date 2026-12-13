@@ -67,6 +67,7 @@ export async function mockScreening(page: Page, theme = 'wireframe') {
     .context()
     .addCookies([{ name: 'access_token', value: token, url: 'http://127.0.0.1:4173' }]);
   const state = {
+    fireflyUrl: 'https://firefly.example/ledger/?ignored=1#fragment',
     failUpdate: false,
     empty: false,
     failLoad: false,
@@ -101,6 +102,7 @@ export async function mockScreening(page: Page, theme = 'wireframe') {
             month: 10,
             remaining: state.transactions.length,
             transactions: state.transactions,
+            firefly_url: state.fireflyUrl,
             categories: [
               { id: 1, name: longCategory },
               { id: 2, name: 'Transport' }

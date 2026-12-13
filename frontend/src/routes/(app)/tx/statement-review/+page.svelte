@@ -6,6 +6,7 @@
   import * as api from '#lib/api/alior-review.js';
   import { ApiError } from '#lib/api/errors.js';
   import WorkflowHeader from '#lib/components/WorkflowHeader.svelte';
+  import { fireflyTransactionLink as transactionLink } from '#lib/firefly.js';
   import DailyBalanceChart from './DailyBalanceChart.svelte';
   import OwnTransferCard from './OwnTransferCard.svelte';
 
@@ -76,20 +77,6 @@
 
   function displayAmount(amount: string) {
     return amount.replace(/(\.\d{2,}?)0+$/, '$1');
-  }
-
-  function transactionLink(base: string | null | undefined, id: number) {
-    if (!base) return;
-    try {
-      const url = new URL(base);
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
-      url.pathname = `${url.pathname.replace(/\/$/, '')}/transactions/show/${id}`;
-      url.search = '';
-      url.hash = '';
-      return url.href;
-    } catch {
-      return;
-    }
   }
 
   let fileInput: HTMLInputElement;
