@@ -134,6 +134,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                         amount=Decimal("5"),
                         description="Extra",
                         notes="Invoice reference 17",
+                        tags=["booked", "mcc-5411"],
                     ),
                     transaction(
                         id=13,
@@ -220,6 +221,7 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                     "counterparty_name": SHOP.name,
                     "counterparty_account_suffixes": ["4321"],
                     "notes": "Invoice reference 17",
+                    "tags": ["booked", "mcc-5411"],
                 }
             ]
             card = by_status["review"]
@@ -231,6 +233,13 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             assert (
                 card["bank"][0]["description"] == data["operations"][3]["description"]
             )
+            assert card["proposals"]["transaction_id"] == 13
+            assert card["proposals"]["page"] == 2
+            assert card["proposals"]["counterparty"]["manual_reason"] == (
+                "The booking dates differ."
+            )
+            firefly.update_transaction.assert_not_awaited()
+            firefly.create_account.assert_not_awaited()
             group = by_status["balanced_group"]
             assert len(group["bank"]) == len(group["firefly"]) == 2
 
@@ -239,6 +248,14 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
             ]
             by_date[date(2026, 8, 31)] = Decimal("975.00")
             by_date[date(2026, 9, 30)] = Decimal("931.50")
+            transactions, stats = fetch.return_value
+            fetch.return_value = (
+                [
+                    replace(tx, tags=["do-usuniecia"]) if tx.id == 12 else tx
+                    for tx in transactions
+                ],
+                stats,
+            )
             automatically_selected = await api.get(comparison_url)
             assert automatically_selected.status_code == 200
             assert automatically_selected.json()["account"]["id"] == 1
@@ -247,6 +264,8 @@ def test_review_reuses_owned_preview_and_reports_differences_with_equal_balances
                 "firefly": "-43.50",
                 "currency": "PLN",
                 "difference": "9.50",
+                "tagged_movement": "-5",
+                "difference_without_tagged": "4.50",
             }
 
             async def daily_balance(account_id, *, on_date):

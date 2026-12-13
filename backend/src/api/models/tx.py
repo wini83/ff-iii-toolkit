@@ -64,6 +64,7 @@ class ScreeningMonthResponse(BaseModel):
     remaining: int
     transactions: list[SimplifiedTx]
     categories: list[SimplifiedCategory]
+    firefly_url: str | None = None
 
 
 class TxTag(StrEnum):

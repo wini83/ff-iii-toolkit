@@ -6,6 +6,7 @@ from calendar import monthrange
 from collections import defaultdict
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from ff_iii_luciferin.api import FireflyAPIError, FireflyClient
 from ff_iii_luciferin.domain.models import SimplifiedAccount
@@ -13,12 +14,21 @@ from ff_iii_luciferin.services.transactions import fetch_transactions_with_stats
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from services.domain.transaction import TxTag
 from services.reconciliation.alior_matching import (
+    AliorManualPair,
     AliorOperationsComparison,
     compare_alior_operations,
 )
+from services.reconciliation.alior_pairing import (
+    ManualPairContext,
+    apply_manual_pairs,
+    current_confirmed_pairs,
+)
 from services.reconciliation.alior_pdf import AliorStatement
-from services.reconciliation.matching import account_number
+from services.reconciliation.alior_proposals import add_alior_proposals
+from services.reconciliation.alior_transfers import add_own_transfers
+from services.reconciliation.matching import account_movement, account_number
 
 
 class ReviewAccount(BaseModel):
@@ -56,6 +66,8 @@ class BalanceMovement(BaseModel):
     firefly: Decimal
     currency: str
     difference: Decimal
+    tagged_movement: Decimal | None = None
+    difference_without_tagged: Decimal | None = None
 
 
 class DailyBalance(BaseModel):
@@ -77,6 +89,7 @@ class AliorReview(BaseModel):
     balance_movement: BalanceMovement | None = None
     comparison: AliorOperationsComparison | None = None
     firefly_url: str | None = None
+    dropped_manual_pairs: int = 0
 
 
 class InvalidReviewAccount(ValueError):
@@ -205,6 +218,9 @@ async def compare_alior_statement(
     statement: AliorStatement,
     *,
     account_id: int | None,
+    preview_id: UUID | None = None,
+    manual_pairs: list[AliorManualPair] | None = None,
+    require_current_pairs: bool = False,
 ) -> AliorReview:
     all_accounts = await client.fetch_accounts(account_type="all")
     accounts = _matching_accounts(all_accounts, statement.account)
@@ -251,6 +267,8 @@ async def compare_alior_statement(
             statement.currency,
         ),
     )
+    context = ManualPairContext(preview_id, account_id) if preview_id else None
+    requested_pairs = manual_pairs or []
     comparison = await run_in_threadpool(
         compare_alior_operations,
         statement,
@@ -259,16 +277,77 @@ async def compare_alior_statement(
         {account.id: account for account in all_accounts},
         skipped_multipart=stats.multipart,
         skipped_invalid=stats.invalid,
+        confirmed_pairs=current_confirmed_pairs(requested_pairs, live, context),
     )
+    comparison.rows, dropped_manual_pairs = await run_in_threadpool(
+        apply_manual_pairs,
+        comparison.rows,
+        live,
+        requested_pairs,
+        context=context,
+        require_current=require_current_pairs,
+    )
+    await run_in_threadpool(add_alior_proposals, comparison.rows, live, all_accounts)
+    await run_in_threadpool(
+        add_own_transfers, comparison.rows, statement, live, all_accounts, account_id
+    )
+    ready = [
+        row.own_transfer
+        for row in comparison.rows
+        if row.own_transfer is not None and row.own_transfer.manual_reason is None
+    ]
+    peers = {
+        plan.destination.id if plan.source.id == account_id else plan.source.id
+        for plan in ready
+    }
+    slots = asyncio.Semaphore(5)
+
+    async def read_currency(peer_id: int) -> str | None:
+        async with slots:
+            balance, _ = await _firefly_balance(
+                client, peer_id, statement.date_to, statement.currency
+            )
+            return balance.currency
+
+    peer_currencies = dict(
+        zip(
+            peers,
+            await asyncio.gather(*(read_currency(peer) for peer in peers)),
+            strict=True,
+        )
+    )
+    for plan in ready:
+        peer = plan.destination.id if plan.source.id == account_id else plan.source.id
+        if (
+            closing.firefly.currency != statement.currency
+            or peer_currencies[peer] != statement.currency
+        ):
+            plan.manual_reason = (
+                "Could not verify that both asset accounts use the statement currency."
+            )
     balance_movement = None
     if opening.difference is not None and closing.difference is not None:
         bank_movement = statement.closing_balance - statement.opening_balance
         change_in_difference = closing.difference - opening.difference
+        tagged = [
+            account_movement(tx, account_id)
+            for tx in live
+            if TxTag.duplicate_delete in tx.tags
+            and statement.date_from <= tx.date <= statement.date_to
+            and tx.currency.code == statement.currency
+        ]
+        tagged_movement = sum(
+            (movement for movement in tagged if movement is not None), Decimal(0)
+        )
         balance_movement = BalanceMovement(
             bank=bank_movement,
             firefly=bank_movement - change_in_difference,
             currency=statement.currency,
             difference=change_in_difference,
+            tagged_movement=tagged_movement or None,
+            difference_without_tagged=change_in_difference + tagged_movement
+            if tagged_movement
+            else None,
         )
     return AliorReview(
         accounts=options,
@@ -276,4 +355,5 @@ async def compare_alior_statement(
         balances=[opening, closing],
         balance_movement=balance_movement,
         comparison=comparison,
+        dropped_manual_pairs=dropped_manual_pairs,
     )

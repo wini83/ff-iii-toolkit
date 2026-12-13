@@ -15,6 +15,19 @@ for (const theme of ['wireframe', 'black']) {
       await mockScreening(page, theme);
       await page.goto('/tx/categorize?year=2026&month=10');
       await expect(page.getByText(transactions[0].description, { exact: false })).toBeVisible();
+      const fireflyLink = page.getByRole('link', { name: 'Open transaction #101 in Firefly' });
+      await expect(fireflyLink).toHaveAttribute(
+        'href',
+        'https://firefly.example/ledger/transactions/show/101'
+      );
+      await expect(fireflyLink).toHaveAttribute('target', '_blank');
+      const details = page.getByRole('region', { name: 'Transaction details' });
+      await expect(details.getByText(transactions[0].destination_account!.name)).toBeVisible();
+      const tags = details.getByRole('list', { name: 'Transaction tags' });
+      await expect(tags.getByRole('listitem')).toHaveText(['blik_done', 'shopping']);
+      await expect(
+        details.getByText('Receipt reference: DEMO-2026-101', { exact: false })
+      ).toBeVisible();
       await expect(
         page.getByRole('button', { name: `Apply suggestion: ${longCategory}`, exact: true })
       ).toBeEnabled();
@@ -34,8 +47,6 @@ for (const theme of ['wireframe', 'black']) {
       await page.screenshot({ path: testInfo.outputPath('screening.png'), animations: 'disabled' });
       await page.getByText(/Source ·/).click();
       await expect(page.getByText('PL00111122223333444455556666', { exact: true })).toBeVisible();
-      await page.getByText('Notes (2)', { exact: true }).click();
-      await expect(page.getByText('Receipt reference: DEMO-2026-101')).toBeVisible();
     });
   }
 }
@@ -60,11 +71,15 @@ for (const theme of ['wireframe', 'black']) {
     await expect(page.getByRole('alert')).toContainText('Update unavailable');
     await expect(category).toHaveValue('1');
     await expect(summary).toContainText('3 remaining');
-    await expect(page.getByText('Transaction #101', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Open transaction #101 in Firefly' })
+    ).toBeVisible();
     state.failUpdate = false;
     state.delay = 0;
     await page.getByRole('button', { name: 'Apply category', exact: true }).click();
-    await expect(page.getByText('Transaction #102', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Open transaction #102 in Firefly' })
+    ).toBeVisible();
     await expect(summary).toContainText('2 remaining');
     await expect(summary).toContainText('1 completed of 3 loaded');
     await expect(page.getByText('Position 1 of 2 in queue')).toBeVisible();
@@ -82,7 +97,9 @@ for (const theme of ['wireframe', 'black']) {
     await expect(summary).toContainText('2 remaining');
     state.failUpdate = false;
     await page.getByRole('button', { name: 'Action Required', exact: true }).click();
-    await expect(page.getByText('Transaction #103', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Open transaction #103 in Firefly' })
+    ).toBeVisible();
     await expect(summary).toContainText('1 remaining');
     await expect(summary).toContainText('2 completed of 3 loaded');
     await page
@@ -115,7 +132,9 @@ for (const theme of ['wireframe', 'black']) {
     state.failLoad = false;
     state.failSuggestions = true;
     await page.getByRole('button', { name: 'Retry queue' }).click();
-    await expect(page.getByText('Transaction #101', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: 'Open transaction #101 in Firefly' })
+    ).toBeVisible();
     await expect(page.getByRole('alert')).toContainText('Suggestions unavailable');
     await expect(page.getByRole('combobox', { name: 'Category', exact: true })).toBeEnabled();
     state.failSuggestions = false;
@@ -145,6 +164,7 @@ for (const theme of ['wireframe', 'black']) {
 test('long unbroken descriptions and account names wrap on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   const state = await mockScreening(page);
+  state.fireflyUrl = 'javascript:alert(1)';
   state.transactions[0].description = 'LongDescription'.repeat(30);
   state.transactions[0].amount = 0.12345678;
   state.transactions[0].currency_code = 'BTC';
@@ -152,6 +172,8 @@ test('long unbroken descriptions and account names wrap on mobile', async ({ pag
   state.transactions[0].source_account!.name = 'AccountName'.repeat(20);
   state.transactions[0].tags = ['LongTag'.repeat(20)];
   await page.goto('/tx/categorize?year=2026&month=10');
+  await expect(page.getByText('Transaction #101', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open transaction #101 in Firefly' })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 3 })).toHaveText(
     state.transactions[0].description
   );

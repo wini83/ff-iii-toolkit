@@ -65,12 +65,13 @@ class BankRecord(BaseMatchItem, Evidence):
 
         return "\n".join(lines)
 
-    def build_tx_update(self, tx: Transaction) -> TransactionUpdate:
+    def build_tx_update(
+        self, tx: Transaction, *, description_details: str | None = None
+    ) -> TransactionUpdate:
+        details = self.details if description_details is None else description_details
         new_description: str | None = None
-        if (
-            self.details.lower() not in (tx.description).lower()
-        ):  # inclomplete processed
-            new_description = f"{tx.description};{self.details}"
+        if details.lower() not in tx.description.lower():
+            new_description = f"{tx.description};{details}"
         notes = add_line(tx.notes, self.pretty_print(only_meaningful=True))
         tags = set(tx.tags)
         tags.add(TxTag.blik_done)

@@ -16,6 +16,7 @@ from services.domain.job_base import JobStatus
 from services.domain.metrics import TXStatisticsMetrics
 from services.exceptions import ExternalServiceFailed, TransactionNotFound
 from services.tx_stats.models import MetricsState
+from settings import settings
 
 
 def _auth_header(user_id: str) -> dict[str, str]:
@@ -142,7 +143,8 @@ def _screening_response() -> ScreeningMonthResponse:
     )
 
 
-def test_tx_screening_happy_path_returns_200(client, db):
+def test_tx_screening_happy_path_returns_200(client, db, monkeypatch):
+    monkeypatch.setattr(settings, "FIREFLY_URL", "https://firefly.example/ledger")
     user = _create_user(db)
     svc = FakeTxApplicationService(screening_response=_screening_response())
     client.app.dependency_overrides[get_tx_application_runtime] = lambda: svc
@@ -159,6 +161,7 @@ def test_tx_screening_happy_path_returns_200(client, db):
     assert body["remaining"] == 1
     assert body["transactions"][0]["id"] == 1
     assert body["categories"][0]["name"] == "Food"
+    assert body["firefly_url"] == "https://firefly.example/ledger"
 
 
 def test_tx_screening_no_results_returns_204(client, db):

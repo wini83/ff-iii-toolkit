@@ -130,6 +130,14 @@ def numbers(account: SimplifiedAccount) -> set[str]:
     }
 
 
+def eligible_counterparty(account: SimplifiedAccount, outgoing: bool) -> bool:
+    return (
+        account.type == ("expense" if outgoing else "revenue")
+        and account.active is True
+        and normalize_title(account.name) not in UNKNOWN_ACCOUNTS
+    )
+
+
 def account_options(accounts: list[SimplifiedAccount]) -> list[StatementAccountOption]:
     return [
         StatementAccountOption(id=account.id, name=account.name)
@@ -304,13 +312,8 @@ def propose(
             if candidate.match not in {"prefix", "generic"}
         ]
 
-    expected_type = "expense" if outgoing else "revenue"
     targets = [
-        account
-        for account in accounts
-        if account.type == expected_type
-        and account.active is True
-        and account.name.strip().casefold() not in UNKNOWN_ACCOUNTS
+        account for account in accounts if eligible_counterparty(account, outgoing)
     ]
     if not by_name and len(targets) > 1:
         row.status = "review"
@@ -527,11 +530,7 @@ def build_preview(
     for account in accounts:
         for number in numbers(account):
             by_number[number].append(account)
-        if (
-            account.type == "expense"
-            and account.active is True
-            and normalize_title(account.name) not in UNKNOWN_ACCOUNTS
-        ):
+        if eligible_counterparty(account, outgoing=True):
             by_name[normalize_title(account.name)].append(account)
 
     grouped: dict[int, tuple[CounterpartyRow, Assignment | None, SimplifiedTx]] = {}

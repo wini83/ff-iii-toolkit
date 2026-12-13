@@ -84,6 +84,11 @@ Account choices come from the shared transaction snapshot; refresh that snapshot
 on the duplicate-search page if a newly added account is missing.
 This feature requires Luciferin 1.3.1 or newer (the backend dependency enforces it).
 
+## Alior PDF statement review
+
+See the [matching rules](docs/alior-statement-matching.md) and
+[correction workflow](docs/alior-statement-corrections.md) for **Transactions → Statement review** (in Polish).
+
 ## Releases
 
 The toolkit has one product version, stored in [`VERSION`](VERSION) and managed

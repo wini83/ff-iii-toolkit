@@ -578,6 +578,58 @@ export interface paths {
     /** Get Comparison */
     get: operations['get_comparison_api_reconciliation_alior_previews__preview_id__comparison_get'];
     put?: never;
+    /** Compare Manual Pairs */
+    post: operations['compare_manual_pairs_api_reconciliation_alior_previews__preview_id__comparison_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/reconciliation/alior/previews/{preview_id}/own-transfers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Repair Own Transfer */
+    post: operations['repair_own_transfer_api_reconciliation_alior_previews__preview_id__own_transfers_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/reconciliation/alior/previews/{preview_id}/corrections': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Apply Statement Corrections */
+    post: operations['apply_statement_corrections_api_reconciliation_alior_previews__preview_id__corrections_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/reconciliation/alior/previews/{preview_id}/corrections/progress/{progress_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Correction Progress */
+    get: operations['correction_progress_api_reconciliation_alior_previews__preview_id__corrections_progress__progress_id__get'];
+    put?: never;
     post?: never;
     delete?: never;
     options?: never;
@@ -1214,6 +1266,61 @@ export interface components {
       | 'mortgage'
       | 'initial-balance'
       | 'reconciliation';
+    /** AliorAccountCandidate */
+    AliorAccountCandidate: {
+      /** Id */
+      id: number;
+      /** Name */
+      name: string;
+    };
+    /** AliorBlikProposal */
+    AliorBlikProposal: {
+      /** Evidence */
+      evidence: string;
+      /** Description */
+      description?: string | null;
+      /** Notes To Append */
+      notes_to_append?: string | null;
+      /** Tag */
+      tag?: string | null;
+      /** Manual Reason */
+      manual_reason?: string | null;
+    };
+    /** AliorCounterpartyProposal */
+    AliorCounterpartyProposal: {
+      /** Evidence */
+      evidence: string;
+      /**
+       * Has Existing Assignment
+       * @default false
+       */
+      has_existing_assignment: boolean;
+      /**
+       * Requires Pair Confirmation
+       * @default false
+       */
+      requires_pair_confirmation: boolean;
+      /**
+       * Requires Name Confirmation
+       * @default false
+       */
+      requires_name_confirmation: boolean;
+      /**
+       * Allows Candidate Choice
+       * @default false
+       */
+      allows_candidate_choice: boolean;
+      /** Preferred Account Id */
+      preferred_account_id?: number | null;
+      /** Candidates */
+      candidates?: components['schemas']['AliorAccountCandidate'][];
+      /** New Account Name */
+      new_account_name?: string | null;
+      /** Creation Group */
+      creation_group?: string | null;
+      /** Manual Reason */
+      manual_reason?: string | null;
+    };
     /** AliorFireflyOperation */
     AliorFireflyOperation: {
       /** Id */
@@ -1232,6 +1339,26 @@ export interface components {
       counterparty_account_suffixes?: string[];
       /** Notes */
       notes?: string | null;
+      /** Tags */
+      tags?: string[];
+    };
+    /** AliorManualPair */
+    AliorManualPair: {
+      /** Operation Index */
+      operation_index: number;
+      /** Transaction Id */
+      transaction_id: number;
+      /** Revision */
+      revision: string;
+      /** Proof */
+      proof?: string | null;
+    };
+    /** AliorMccProposal */
+    AliorMccProposal: {
+      /** Tag */
+      tag: string;
+      /** Conflicting Tags */
+      conflicting_tags?: string[];
     };
     /** AliorOperation */
     AliorOperation: {
@@ -1283,9 +1410,21 @@ export interface components {
             | 'exact_description'
             | 'insufficient_evidence'
           )
-        | ('multiple_candidates' | 'date_difference' | 'no_candidate' | 'zero_amount');
+        | (
+            | 'multiple_candidates'
+            | 'date_difference'
+            | 'no_candidate'
+            | 'zero_amount'
+            | 'manual_pair'
+          );
       /** Date Differences */
       date_differences?: components['schemas']['BookingDateDifference'][];
+      proposals?: components['schemas']['AliorTransactionProposals'] | null;
+      /** Proposal Review */
+      proposal_review?: string | null;
+      own_transfer?: components['schemas']['AliorOwnTransfer'] | null;
+      pairing?: components['schemas']['AliorPairingOptions'] | null;
+      manual_pair?: components['schemas']['AliorManualPair'] | null;
     };
     /** AliorOperationsComparison */
     AliorOperationsComparison: {
@@ -1298,6 +1437,28 @@ export interface components {
       /** Excluded Foreign Transfers */
       excluded_foreign_transfers: number;
     };
+    /** AliorOwnTransfer */
+    AliorOwnTransfer: {
+      /** Operation Key */
+      operation_key: string;
+      /** Revision */
+      revision: string;
+      source: components['schemas']['AliorTransferAccount'];
+      destination: components['schemas']['AliorTransferAccount'];
+      /** Candidates */
+      candidates: components['schemas']['AliorTransferCandidate'][];
+      /** Manual Reason */
+      manual_reason?: string | null;
+    };
+    /** AliorPairingOptions */
+    AliorPairingOptions: {
+      /** Operation Indices */
+      operation_indices: number[];
+      /** Revisions */
+      revisions?: {
+        [key: string]: string;
+      };
+    };
     /** AliorReview */
     AliorReview: {
       /** Accounts */
@@ -1309,6 +1470,67 @@ export interface components {
       comparison?: components['schemas']['AliorOperationsComparison'] | null;
       /** Firefly Url */
       firefly_url?: string | null;
+      /**
+       * Dropped Manual Pairs
+       * @default 0
+       */
+      dropped_manual_pairs?: number;
+    };
+    /** AliorTransactionProposals */
+    AliorTransactionProposals: {
+      /** Transaction Id */
+      transaction_id: number;
+      /** Page */
+      page: number;
+      /**
+       * Revision
+       * @default
+       */
+      revision: string;
+      /**
+       * Requires Blik Pair Confirmation
+       * @default false
+       */
+      requires_blik_pair_confirmation: boolean;
+      blik?: components['schemas']['AliorBlikProposal'] | null;
+      mcc?: components['schemas']['AliorMccProposal'] | null;
+      counterparty?: components['schemas']['AliorCounterpartyProposal'] | null;
+    };
+    /** AliorTransferAccount */
+    AliorTransferAccount: {
+      /** Id */
+      id: number;
+      /** Name */
+      name: string;
+      /** Number Suffix */
+      number_suffix: string;
+    };
+    /** AliorTransferCandidate */
+    AliorTransferCandidate: {
+      /** Id */
+      id: number;
+      /** Revision */
+      revision: string;
+      /**
+       * Date
+       * Format: date
+       */
+      date: string;
+      /** Description */
+      description: string;
+      type: components['schemas']['TxType'];
+      /** Source */
+      source: string | null;
+      /** Destination */
+      destination: string | null;
+      /** Verified Transfer */
+      verified_transfer: boolean;
+      /** Marked Duplicate */
+      marked_duplicate: boolean;
+      /** Reconciled */
+      reconciled: boolean | null;
+      /** Evidence */
+      evidence: string;
     };
     /** AllegroMatchResponse */
     AllegroMatchResponse: {
@@ -1458,6 +1680,10 @@ export interface components {
       currency: string;
       /** Difference */
       difference: string;
+      /** Tagged Movement */
+      tagged_movement?: string | null;
+      /** Difference Without Tagged */
+      difference_without_tagged?: string | null;
     };
     /** BalanceValue */
     BalanceValue: {
@@ -1716,6 +1942,67 @@ export interface components {
       candidate_count: number;
       /** Review Reason */
       review_reason?: ('title_mismatch' | 'ambiguous' | 'description_normalization') | null;
+    };
+    /** CorrectionBatch */
+    CorrectionBatch: {
+      /** Account Id */
+      account_id: number;
+      /** Selections */
+      selections: components['schemas']['CorrectionSelection'][];
+      /** Manual Pairs */
+      manual_pairs?: components['schemas']['AliorManualPair'][];
+    };
+    /** CorrectionOutcome */
+    CorrectionOutcome: {
+      /** Transaction Id */
+      transaction_id: number;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: 'applied' | 'rejected' | 'pending_verification' | 'not_processed';
+      /** Detail */
+      detail?: string | null;
+      updated_manual_pair?: components['schemas']['AliorManualPair'] | null;
+    };
+    /** CorrectionResult */
+    CorrectionResult: {
+      /** Outcomes */
+      outcomes: components['schemas']['CorrectionOutcome'][];
+    };
+    /** CorrectionSelection */
+    CorrectionSelection: {
+      /** Transaction Id */
+      transaction_id: number;
+      /** Revision */
+      revision: string;
+      /**
+       * Enrich Blik
+       * @default false
+       */
+      enrich_blik: boolean;
+      /**
+       * Add Mcc
+       * @default false
+       */
+      add_mcc: boolean;
+      /** Account Id */
+      account_id?: number | null;
+      /**
+       * Create Expense Account
+       * @default false
+       */
+      create_expense_account: boolean;
+      /**
+       * Confirm Pair
+       * @default false
+       */
+      confirm_pair: boolean;
+      /**
+       * Confirm Name
+       * @default false
+       */
+      confirm_name: boolean;
     };
     /** CounterpartyCandidate */
     CounterpartyCandidate: {
@@ -2073,6 +2360,13 @@ export interface components {
       /** Firefly Url */
       firefly_url: string | null;
     };
+    /** ManualComparisonRequest */
+    ManualComparisonRequest: {
+      /** Account Id */
+      account_id: number;
+      /** Manual Pairs */
+      manual_pairs: components['schemas']['AliorManualPair'][];
+    };
     /** MonthlyBalances */
     MonthlyBalances: {
       /** Currency */
@@ -2127,6 +2421,26 @@ export interface components {
        * @default 0
        */
       excess_count: number;
+    };
+    /** OwnTransferAction */
+    OwnTransferAction: {
+      /** Account Id */
+      account_id: number;
+      /** Operation Key */
+      operation_key: string;
+      /** Revision */
+      revision: string;
+      /** Keep Id */
+      keep_id: number;
+      /** Duplicate Id */
+      duplicate_id?: number | null;
+    };
+    /** OwnTransferResult */
+    OwnTransferResult: {
+      /** Kept Id */
+      kept_id: number;
+      /** Marked Id */
+      marked_id?: number | null;
     };
     /** ProviderAmountMetricsResponse */
     ProviderAmountMetricsResponse: {
@@ -2234,6 +2548,8 @@ export interface components {
       transactions: components['schemas']['SimplifiedTx'][];
       /** Categories */
       categories: components['schemas']['SimplifiedCategory'][];
+      /** Firefly Url */
+      firefly_url?: string | null;
     };
     /**
      * SecretType
@@ -4124,6 +4440,153 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['AliorReview'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  compare_manual_pairs_api_reconciliation_alior_previews__preview_id__comparison_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ManualComparisonRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AliorReview'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  repair_own_transfer_api_reconciliation_alior_previews__preview_id__own_transfers_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['OwnTransferAction'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['OwnTransferResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  apply_statement_corrections_api_reconciliation_alior_previews__preview_id__corrections_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'x-progress-id'?: string | null;
+      };
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CorrectionBatch'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CorrectionResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  correction_progress_api_reconciliation_alior_previews__preview_id__corrections_progress__progress_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+        progress_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CorrectionResult'];
         };
       };
       /** @description Validation Error */
