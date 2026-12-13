@@ -232,9 +232,12 @@ def add_own_transfers(
             )
             if reason:
                 matching[tx.id] = (tx, reason)
-        if len(matching) == 1 and normalize_title(bank.description).startswith(
-            "przelew własny "
-        ):
+        description = normalize_title(bank.description)
+        identifies_own_transfer = description.startswith("przelew własny ") or (
+            description.startswith("zlecenie stałe ")
+            and evidence.operation_title == "przelew własny"
+        )
+        if len(matching) == 1 and identifies_own_transfer:
             tx, reason = next(iter(matching.values()))
             counterparty = (
                 tx.destination_account if bank.amount < 0 else tx.source_account
