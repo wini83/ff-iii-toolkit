@@ -36,6 +36,7 @@
     transfer: 'Transfer'
   };
   const reasons: Record<api.OperationResult['reason'], string> = {
+    manual_pair: 'You matched these entries manually.',
     card_merchant: 'Same card merchant',
     blik_reference: 'Same BLIK reference type and value',
     municipal_reference: 'Same ticket or parking reference',
@@ -102,6 +103,8 @@
   };
   let balanceRevision = $state(0);
   const confirmedTransfers = new SvelteMap<string, number>();
+  const editingGroups = new SvelteSet<number>();
+  const pairingDrafts = new SvelteMap<number, number>();
   let unavailable = $state(false);
   let now = $state(Date.now());
   let filter = $state<Filter>('attention');
@@ -113,6 +116,7 @@
   const expired = $derived(unavailable || (statement && Date.parse(statement.expires_at) <= now));
   const comparison = $derived(review?.comparison);
   const rows = $derived(comparison?.rows ?? []);
+  const manualPairs = $derived(rows.flatMap((row) => (row.manual_pair ? [row.manual_pair] : [])));
   const grouped = $derived.by(() => {
     const groups: Record<
       Exclude<Filter, 'all' | 'attention' | 'proposals'>,
@@ -137,7 +141,12 @@
   const attention = $derived(
     rows.filter((row) => {
       const kind = category(row);
-      return (kind !== 'matched' && kind !== 'zero') || hasVisibleProposal(row);
+      return (
+        (kind !== 'matched' && kind !== 'zero') ||
+        hasVisibleProposal(row) ||
+        row.manual_pair ||
+        (row.pairing && Object.keys(row.pairing.revisions ?? {}).length)
+      );
     })
   );
   const discrepancies = $derived(
@@ -301,6 +310,43 @@
     }
   }
 
+  function chooseManualPartner(operationIndex: number, value: string) {
+    if (value) pairingDrafts.set(operationIndex, Number(value));
+    else pairingDrafts.delete(operationIndex);
+  }
+
+  function partnerTaken(operationIndex: number, transactionId: number) {
+    return [...pairingDrafts].some(
+      ([index, id]) => index !== operationIndex && id === transactionId
+    );
+  }
+
+  function confirmManualGroup(row: api.OperationResult) {
+    if (!row.pairing) return;
+    const { operation_indices, revisions } = row.pairing;
+    const confirmed: api.ManualPair[] = [];
+    for (const index of operation_indices) {
+      const id = pairingDrafts.get(index);
+      const revision = id === undefined ? undefined : revisions?.[id];
+      if (id !== undefined && revision) {
+        confirmed.push({ operation_index: index, transaction_id: id, revision });
+      }
+    }
+    if (confirmed.length) void updateManualPairs([...manualPairs, ...confirmed]);
+  }
+
+  async function updateManualPairs(pairs: api.ManualPair[]) {
+    if (!statement || !account || busy || expired) return;
+    busy = true;
+    error = '';
+    notice = '';
+    try {
+      await loadComparison(statement.id, account, pairs);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function applyPage() {
     if (!statement || !account || busy || expired) return;
     const selected: api.CorrectionSelection[] = [];
@@ -354,11 +400,29 @@
       const progressId = globalThis.crypto?.randomUUID?.();
       progressDialog.showModal();
       if (progressId) void poll(progressId);
-      const result = await api.applyCorrections(previewId, accountId, selected, progressId);
+      const result = await api.applyCorrections(
+        previewId,
+        accountId,
+        selected,
+        progressId,
+        manualPairs
+      );
       polling = false;
       correctionOutcomes = result.outcomes;
       refreshingCorrections = true;
-      await loadComparison(previewId, accountId);
+      const revisions = new Map(
+        result.outcomes
+          .filter((outcome) => outcome.status === 'applied' && outcome.updated_pair_revision)
+          .map((outcome) => [outcome.transaction_id, outcome.updated_pair_revision])
+      );
+      await loadComparison(
+        previewId,
+        accountId,
+        manualPairs.map((pair) => ({
+          ...pair,
+          revision: revisions.get(pair.transaction_id) ?? pair.revision
+        }))
+      );
     } catch (cause) {
       polling = false;
       refreshingCorrections = true;
@@ -399,6 +463,8 @@
     selections.clear();
     confirmedBlikPairs.clear();
     confirmedTransfers.clear();
+    editingGroups.clear();
+    pairingDrafts.clear();
     correctionOutcomes = [];
     previouslyVisible.clear();
     review = null;
@@ -406,14 +472,23 @@
     page = 1;
   }
 
-  async function loadComparison(previewId: string, selectedAccount?: number) {
+  async function loadComparison(
+    previewId: string,
+    selectedAccount?: number,
+    pairs = selectedAccount === account ? manualPairs : []
+  ) {
     try {
-      review = await api.getComparison(previewId, selectedAccount);
+      review = await api.getComparison(previewId, selectedAccount, pairs);
       selections.clear();
       confirmedBlikPairs.clear();
+      editingGroups.clear();
+      pairingDrafts.clear();
       previouslyVisible.clear();
       page = Math.min(page, totalPages);
       account = review.account?.id;
+      if (review.dropped_manual_pairs) {
+        notice = 'Some manual pairs are no longer available. Review the refreshed comparison.';
+      }
       await setUrl(previewId, selectedAccount === undefined ? undefined : account);
     } catch (cause) {
       if (selectedAccount !== undefined && cause instanceof ApiError && cause.status === 422) {
@@ -984,6 +1059,9 @@
             {@const kind = category(row)}
             {@const counterparty = visibleCounterparty(row)}
             {@const bankHasAccount = row.bank.some((operation) => operation.counterparty_account)}
+            {@const pairing = row.pairing}
+            {@const groupId = pairing?.operation_indices[0]}
+            {@const editing = groupId !== undefined && editingGroups.has(groupId)}
             {@const possibleDuplicate =
               row.status === 'count_mismatch' &&
               row.reason === 'transfer_reference' &&
@@ -995,17 +1073,44 @@
                   {row.currency}
                 </span>
                 <h4 class="font-medium">
-                  {#if possibleDuplicate}Possible duplicate in Firefly
+                  {#if row.manual_pair}Manually matched pair
+                  {:else if possibleDuplicate}Possible duplicate in Firefly
                   {:else if kind === 'unknown_counterparty'}Check counterparty account
                   {:else if kind === 'date_difference'}Different booking date
                   {:else}{labels[row.status]}{/if}
                 </h4>
               </header>
 
+              {#if groupId !== undefined && Object.keys(pairing?.revisions ?? {}).length}
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  aria-expanded={editing}
+                  disabled={busy || expired}
+                  onclick={() => {
+                    if (editing) {
+                      editingGroups.delete(groupId);
+                      for (const index of pairing?.operation_indices ?? []) {
+                        pairingDrafts.delete(index);
+                      }
+                    } else editingGroups.add(groupId);
+                  }}
+                >
+                  {editing ? 'Cancel matching' : 'Match manually'}
+                </button>
+                {#if editing}
+                  <p class="text-base-content/75 text-sm">
+                    Choose the matching Firefly entry for each Alior entry you can verify. Leave the
+                    others unpaired.
+                  </p>
+                {/if}
+              {/if}
+
               <div class="grid gap-3 md:grid-cols-2">
                 <div class="rounded-box bg-base-200 min-w-0 space-y-2 p-3">
                   <h5 class="text-sm font-semibold">Alior</h5>
-                  {#each row.bank as operation}
+                  {#each row.bank as operation, i}
+                    {@const operationIndex = pairing?.operation_indices[i]}
                     <div class="space-y-0.5">
                       <p class="wrap-anywhere">{operation.description}</p>
                       <p class="text-base-content/70 text-xs">
@@ -1020,6 +1125,30 @@
                         <p class="text-base-content/70 text-xs">
                           Counterparty account •••• {operation.counterparty_account.slice(-4)}
                         </p>
+                      {/if}
+                      {#if editing && operationIndex !== undefined}
+                        <label class="flex flex-col items-start gap-1 pt-1 text-xs">
+                          Firefly match for Alior entry {i + 1}
+                          <select
+                            class="select select-sm w-full min-w-0"
+                            value={pairingDrafts.get(operationIndex) ?? ''}
+                            disabled={busy || expired}
+                            onchange={(event) =>
+                              chooseManualPartner(operationIndex, event.currentTarget.value)}
+                          >
+                            <option value="">Leave unpaired</option>
+                            {#each row.firefly as candidate (candidate.id)}
+                              {#if pairing?.revisions?.[candidate.id]}
+                                <option
+                                  value={candidate.id}
+                                  disabled={partnerTaken(operationIndex, candidate.id)}
+                                >
+                                  #{candidate.id} · {candidate.description}
+                                </option>
+                              {/if}
+                            {/each}
+                          </select>
+                        </label>
                       {/if}
                     </div>
                   {:else}
@@ -1085,6 +1214,33 @@
                   {/each}
                 </div>
               </div>
+
+              {#if editing && pairing}
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  disabled={busy ||
+                    expired ||
+                    !pairing.operation_indices.some((id) => pairingDrafts.has(id))}
+                  onclick={() => confirmManualGroup(row)}
+                >
+                  Confirm selected pairs
+                </button>
+              {/if}
+              {#if row.manual_pair}
+                {@const operationIndex = row.manual_pair.operation_index}
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  disabled={busy || expired}
+                  onclick={() =>
+                    updateManualPairs(
+                      manualPairs.filter((pair) => pair.operation_index !== operationIndex)
+                    )}
+                >
+                  Unpair entries
+                </button>
+              {/if}
 
               <div class="text-base-content/75 space-y-1 text-sm">
                 {#if kind === 'unknown_counterparty'}

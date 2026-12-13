@@ -23,6 +23,8 @@ Funkcja **Transactions → Statement review** porównuje operacje i salda z wyci
 
 Przykład: jeśli po obu stronach są po dwa wydatki kartą tego samego dnia, na tę samą kwotę i u tego samego sprzedawcy, aplikacja pokazuje zgodną liczebnie grupę. Mogą to być cztery wpisy opisujące dwie płatności, ale ich kolejność nie pozwala ustalić konkretnych par.
 
+W takiej grupie wybierz **Match manually**, wskaż wpis Firefly obok każdej operacji Alior, którą rozpoznajesz, i użyj **Confirm selected pairs**. Możesz potwierdzić tylko część grupy. Każdy wpis Firefly można wykorzystać raz, a **Unpair entries** pozwala rozpiąć parę. Dopasowanie jest zapamiętane w otwartym podglądzie i samo niczego nie zapisuje do Firefly. Jeśli dane się zmienią, porównanie może poprosić o ponowne potwierdzenie.
+
 Salda są porównywane osobno: saldo początkowe z PDF z saldem Firefly na dzień przed początkiem okresu, a saldo końcowe z saldem na ostatni dzień okresu. Zgodne salda nie rozstrzygają niejednoznacznych par. Przychodzące przelewy walutowe, dla których nie można ustalić kwoty na koncie docelowym, oraz pominięte transakcje wieloczęściowe i niepoprawne są raportowane osobno.
 
 Kod: [porównanie operacji](../backend/src/services/reconciliation/alior_matching.py), [pobieranie danych i salda](../backend/src/services/reconciliation/alior_review.py).

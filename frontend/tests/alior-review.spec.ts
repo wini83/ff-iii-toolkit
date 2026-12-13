@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { mockScreening } from './screening-fixture';
 
 test('confirms an ambiguous account, restores the comparison and asks for a new PDF on expiry', async ({
   page
@@ -826,4 +827,162 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     'Preview expired or unavailable. Upload the PDF again.'
   );
   await expect(page.getByRole('heading', { name: 'Operations' })).toHaveCount(0);
+});
+
+test('manually pairs part of a group, unpairs it and uses the normal corrections flow', async ({
+  page
+}) => {
+  await mockScreening(page);
+  const previewId = 'a67ffaa6-ec36-4839-9e45-41913e0461b0';
+  const root = `/api/reconciliation/alior/previews/${previewId}`;
+  const account = { id: 9, name: 'Alior account' };
+  const bank = ['First merchant', 'Second merchant'].map((description, i) => ({
+    booking_date: '2026-09-11',
+    operation_date: '2026-09-10',
+    description,
+    amount: '-18.00',
+    running_balance: String(100 - (i + 1) * 18),
+    page: 5
+  }));
+  const firefly = ['Firefly entry A', 'Firefly entry B'].map((description, i) => ({
+    id: i + 21,
+    description,
+    date: '2026-09-11',
+    type: 'withdrawal'
+  }));
+  const statement = {
+    id: previewId,
+    expires_at: new Date(Date.now() + 1800_000).toISOString(),
+    account: '11111111111111111111111111',
+    currency: 'PLN',
+    date_from: '2026-09-01',
+    date_to: '2026-09-30',
+    opening_balance: '100.00',
+    closing_balance: '64.00',
+    operations: bank
+  };
+  const pair = { operation_index: 1, transaction_id: 21, revision: 'a'.repeat(64) };
+  const renewedRevision = 'c'.repeat(64);
+  let applied = false;
+  let writes = 0;
+  await page.route(
+    (url) => url.pathname.startsWith(root),
+    async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === root) return route.fulfill({ json: statement });
+      if (url.pathname.endsWith('/daily-balances')) {
+        return route.fulfill({ json: { currency: 'PLN', days: [] } });
+      }
+      if (url.pathname.endsWith('/comparison')) {
+        const manual = route.request().method() === 'POST';
+        const activePair = { ...pair, revision: applied ? renewedRevision : pair.revision };
+        if (manual) {
+          expect(route.request().postDataJSON()).toEqual({
+            account_id: 9,
+            manual_pairs: [activePair]
+          });
+        }
+        const group = {
+          currency: 'PLN',
+          amount: '-18.00',
+          status: 'balanced_group',
+          reason: 'generic_blik',
+          bank: manual ? [bank[0]] : bank,
+          firefly: manual ? [firefly[1]] : firefly,
+          pairing: {
+            operation_indices: manual ? [0] : [0, 1],
+            revisions: manual ? { 22: 'b'.repeat(64) } : { 21: pair.revision, 22: 'b'.repeat(64) }
+          }
+        };
+        const rows = manual
+          ? [
+              {
+                currency: 'PLN',
+                amount: '-18.00',
+                status: 'confirmed',
+                reason: 'manual_pair',
+                bank: [bank[1]],
+                firefly: [firefly[0]],
+                manual_pair: activePair,
+                proposals: applied
+                  ? null
+                  : {
+                      transaction_id: 21,
+                      page: 5,
+                      revision: 'f'.repeat(64),
+                      mcc: { tag: 'mcc-5999' }
+                    }
+              },
+              group
+            ]
+          : [group];
+        return route.fulfill({
+          json: {
+            account,
+            accounts: [account],
+            firefly_url: 'https://firefly.example/ledger',
+            comparison: { rows, skipped_invalid: 0, skipped_multipart: 0 }
+          }
+        });
+      }
+      if (url.pathname.includes('/corrections/progress/')) {
+        return route.fulfill({ json: { outcomes: [] } });
+      }
+      if (url.pathname.endsWith('/corrections')) {
+        const body = route.request().postDataJSON();
+        expect(body.manual_pairs).toEqual([pair]);
+        expect(body.selections).toEqual([
+          {
+            transaction_id: 21,
+            revision: 'f'.repeat(64),
+            enrich_blik: false,
+            add_mcc: true,
+            confirm_pair: false,
+            create_expense_account: false,
+            confirm_name: false
+          }
+        ]);
+        writes += 1;
+        applied = true;
+        return route.fulfill({
+          json: {
+            outcomes: [
+              { transaction_id: 21, status: 'applied', updated_pair_revision: renewedRevision }
+            ]
+          }
+        });
+      }
+      return route.fulfill({ json: {} });
+    }
+  );
+
+  await page.goto(`/tx/statement-review?preview_id=${previewId}&account_id=9`);
+  const group = page.getByRole('article').filter({ hasText: 'Group counts agree' });
+  const match = page.getByRole('article').filter({ hasText: 'Manually matched pair' });
+  const selectSecond = group.getByLabel('Firefly match for Alior entry 2');
+  await group.getByRole('button', { name: 'Match manually' }).click();
+  await selectSecond.selectOption('21');
+  await expect(
+    group.getByLabel('Firefly match for Alior entry 1').locator('option[value="21"]')
+  ).toBeDisabled();
+  await group.getByRole('button', { name: 'Confirm selected pairs' }).click();
+  await expect(match).toContainText('Second merchant');
+  await expect(
+    match.getByRole('link', { name: 'Open transaction #21 in Firefly' })
+  ).toHaveAttribute('href', 'https://firefly.example/ledger/transactions/show/21');
+  await expect(group).toContainText('First merchant');
+  await expect(group).not.toContainText('Second merchant');
+  expect(writes).toBe(0);
+
+  await match.getByRole('button', { name: 'Unpair entries' }).click();
+  await expect(match).toHaveCount(0);
+  await expect(group).toContainText('Second merchant');
+  await group.getByRole('button', { name: 'Match manually' }).click();
+  await selectSecond.selectOption('21');
+  await group.getByRole('button', { name: 'Confirm selected pairs' }).click();
+  await expect(match.getByRole('checkbox', { name: 'Add tag mcc-5999' })).toBeChecked();
+  await page.getByRole('button', { name: 'Apply selected corrections' }).click();
+  await expect(page.getByRole('region', { name: 'Correction results' })).toContainText('Applied');
+  await expect(match.getByRole('button', { name: 'Unpair entries' })).toBeEnabled();
+  expect(writes).toBe(1);
 });

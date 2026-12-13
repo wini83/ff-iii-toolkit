@@ -1,6 +1,6 @@
 # Wyciąg PDF Alior — reguły korekt i zapis
 
-Propozycje wynikają z [porównania operacji](alior-statement-matching.md). Zwykła korekta dotyczy jednego wpisu z PDF i jednej transakcji w Firefly. Grupy wieloznaczne wymagają ręcznej weryfikacji. Zwykłe korekty pomijają wpisy typu `transfer` w Firefly oraz transakcje z tagiem `do-usuniecia`.
+Propozycje wynikają z [porównania operacji](alior-statement-matching.md). Zwykła korekta dotyczy jednego wpisu z PDF i jednej transakcji w Firefly. W grupie **Group counts agree** można wskazać konkretne pary ręcznie. Aplikacja wylicza dla nich zwykłe propozycje, a przed zapisem ponownie sprawdza aktualność pary. Zwykłe korekty pomijają wpisy typu `transfer` w Firefly oraz transakcje z tagiem `do-usuniecia`.
 
 ## Co aplikacja może zaproponować
 

@@ -15,9 +15,11 @@ from starlette.concurrency import run_in_threadpool
 
 from services.domain.transaction import TxTag
 from services.reconciliation.alior_matching import (
+    AliorManualPair,
     AliorOperationsComparison,
     compare_alior_operations,
 )
+from services.reconciliation.alior_pairing import apply_manual_pairs
 from services.reconciliation.alior_pdf import AliorStatement
 from services.reconciliation.alior_proposals import add_alior_proposals
 from services.reconciliation.alior_transfers import add_own_transfers
@@ -82,6 +84,7 @@ class AliorReview(BaseModel):
     balance_movement: BalanceMovement | None = None
     comparison: AliorOperationsComparison | None = None
     firefly_url: str | None = None
+    dropped_manual_pairs: int = 0
 
 
 class InvalidReviewAccount(ValueError):
@@ -210,6 +213,8 @@ async def compare_alior_statement(
     statement: AliorStatement,
     *,
     account_id: int | None,
+    manual_pairs: list[AliorManualPair] | None = None,
+    require_current_pairs: bool = False,
 ) -> AliorReview:
     all_accounts = await client.fetch_accounts(account_type="all")
     accounts = _matching_accounts(all_accounts, statement.account)
@@ -264,6 +269,13 @@ async def compare_alior_statement(
         {account.id: account for account in all_accounts},
         skipped_multipart=stats.multipart,
         skipped_invalid=stats.invalid,
+    )
+    comparison.rows, dropped_manual_pairs = await run_in_threadpool(
+        apply_manual_pairs,
+        comparison.rows,
+        live,
+        manual_pairs or [],
+        require_current=require_current_pairs,
     )
     await run_in_threadpool(add_alior_proposals, comparison.rows, live, all_accounts)
     await run_in_threadpool(
@@ -333,4 +345,5 @@ async def compare_alior_statement(
         balances=[opening, closing],
         balance_movement=balance_movement,
         comparison=comparison,
+        dropped_manual_pairs=dropped_manual_pairs,
     )

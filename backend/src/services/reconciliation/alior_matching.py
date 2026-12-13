@@ -51,7 +51,13 @@ Status = Literal[
 ]
 Reason = (
     Evidence
-    | Literal["multiple_candidates", "date_difference", "no_candidate", "zero_amount"]
+    | Literal[
+        "multiple_candidates",
+        "date_difference",
+        "no_candidate",
+        "zero_amount",
+        "manual_pair",
+    ]
 )
 _STRONG = {
     "card_merchant",
@@ -154,6 +160,20 @@ class AliorOwnTransfer(BaseModel):
     manual_reason: str | None = None
 
 
+MAX_MANUAL_PAIRS = 2000
+
+
+class AliorManualPair(BaseModel):
+    operation_index: int = Field(ge=0)
+    transaction_id: int = Field(gt=0)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class AliorPairingOptions(BaseModel):
+    operation_indices: list[int]
+    revisions: dict[int, str] = Field(default_factory=dict)
+
+
 class AliorOperationResult(BaseModel):
     bank: list[AliorOperation]
     firefly: list[AliorFireflyOperation]
@@ -165,6 +185,8 @@ class AliorOperationResult(BaseModel):
     proposals: AliorTransactionProposals | None = None
     proposal_review: str | None = None
     own_transfer: AliorOwnTransfer | None = None
+    pairing: AliorPairingOptions | None = None
+    manual_pair: AliorManualPair | None = None
 
 
 class AliorOperationsComparison(BaseModel):
@@ -513,6 +535,9 @@ def compare_alior_operations(
                     currency=statement.currency,
                     status=status,
                     reason=reason,
+                    pairing=AliorPairingOptions(operation_indices=bank_ids)
+                    if status == "balanced_group" and len(bank_ids) > 1
+                    else None,
                     date_differences=[
                         BookingDateDifference(
                             bank=day, firefly=other, days=(other - day).days

@@ -22,7 +22,7 @@ from services.reconciliation.alior_corrections import (
 )
 from services.reconciliation.alior_pdf import AliorStatement
 from tests.routers.test_alior_review import ROOT, application
-from tests.services.test_alior_matching import operation
+from tests.services.test_alior_matching import BLIK, operation
 from tests.services.test_alior_proposals import PAYMENT, SHOP, payment, propose
 from tests.services.test_reconciliation import ASSET, DAY
 
@@ -211,6 +211,131 @@ def test_corrections_report_partial_results_and_retry_without_duplicate_writes(
             for current in entries.values():
                 assert current.notes.count("Payment domain: shop.example") == 1
                 assert set(current.tags) == {"existing", "blik_done"}
+
+    asyncio.run(exercise())
+
+
+def test_manual_pair_unlocks_only_its_corrections_and_rejects_stale_pairs(monkeypatch):
+    async def exercise():
+        entries = {i: payment(i, description=BLIK, tags=[]) for i in (1, 2)}
+        bank = (
+            operation(f"{BLIK} first.example"),
+            operation(f"{BLIK} second.example"),
+        )
+        statement = AliorStatement(
+            "0" * 26, "PLN", DAY, DAY, Decimal("100"), Decimal("64"), bank
+        )
+        owner, preview_id = uuid4(), uuid4()
+
+        @asynccontextmanager
+        async def lock(*args, **kwargs):
+            yield
+
+        async def preview(key, user):
+            if key != preview_id or user != owner:
+                raise router.PreviewNotFound()
+            return SimpleNamespace(statement=statement)
+
+        store = SimpleNamespace(get=preview, redis=SimpleNamespace(lock=lock))
+        firefly = AsyncMock()
+        firefly.fetch_accounts.return_value = [
+            SimplifiedAccount(ASSET.id, "Alior", "asset", iban=ASSET.iban, active=True)
+        ]
+        firefly.get_account_balance.side_effect = lambda account_id, on_date: (
+            AccountBalance(account_id, Decimal("100"), "PLN", on_date)
+        )
+        firefly.get_transaction.side_effect = entries.__getitem__
+
+        async def fetch(*args, **kwargs):
+            return list(entries.values()), FetchTransactionsStats()
+
+        async def write(tx_id, update, **kwargs):
+            entries[tx_id] = replace(
+                entries[tx_id],
+                description=update.description,
+                notes=update.notes,
+                tags=update.tags,
+            )
+
+        firefly.update_transaction.side_effect = write
+        monkeypatch.setattr(router, "review_client", lambda: firefly)
+        monkeypatch.setattr(review_service, "fetch_transactions_with_stats", fetch)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=application(store)),
+            base_url="http://test",
+            headers={"x-test-user": str(owner)},
+        ) as api:
+            path = f"{ROOT}/{preview_id}"
+
+            async def compare(pairs):
+                return await api.post(
+                    f"{path}/comparison",
+                    json={"account_id": ASSET.id, "manual_pairs": pairs},
+                )
+
+            original = await api.get(f"{path}/comparison")
+            (group,) = original.json()["comparison"]["rows"]
+            options = group["pairing"]
+            assert options["operation_indices"] == [0, 1]
+            assert group["proposals"] is None
+            pair = {
+                "operation_index": 1,
+                "transaction_id": 1,
+                "revision": options["revisions"]["1"],
+            }
+            assert (
+                await compare([pair, {**pair, "operation_index": 0}])
+            ).status_code == 409
+            assert (
+                await compare([pair, {**pair, "transaction_id": 2}])
+            ).status_code == 409
+            changed = await compare([pair])
+            assert changed.status_code == 200
+            matched, remaining = changed.json()["comparison"]["rows"]
+            assert matched["manual_pair"] == pair
+            assert matched["reason"] == "manual_pair"
+            assert matched["bank"][0]["description"] == bank[1].description
+            assert remaining["pairing"]["operation_indices"] == [0]
+            assert list(remaining["pairing"]["revisions"]) == ["2"]
+            assert remaining["proposals"] is None
+            proposal = matched["proposals"]
+            assert "second.example" in proposal["blik"]["description"]
+            assert not proposal["requires_blik_pair_confirmation"]
+            firefly.update_transaction.assert_not_awaited()
+
+            unpaired = await compare([])
+            assert unpaired.json()["comparison"]["rows"][0]["proposals"] is None
+            selection = {
+                "transaction_id": 1,
+                "revision": proposal["revision"],
+                "enrich_blik": True,
+            }
+            original_tx = entries[1]
+            entries[1] = replace(original_tx, notes="Changed in Firefly")
+            payload = {
+                "account_id": ASSET.id,
+                "selections": [selection],
+                "manual_pairs": [pair],
+            }
+            stale = await api.post(f"{path}/corrections", json=payload)
+            assert stale.status_code == 409
+            firefly.update_transaction.assert_not_awaited()
+            refreshed = await compare([pair])
+            assert refreshed.json()["dropped_manual_pairs"] == 1
+
+            entries[1] = original_tx
+            corrected = await api.post(f"{path}/corrections", json=payload)
+            assert corrected.status_code == 200
+            (outcome,) = corrected.json()["outcomes"]
+            assert outcome["status"] == "applied"
+            assert outcome["updated_pair_revision"] != pair["revision"]
+            assert "second.example" in entries[1].description
+            assert entries[2].description == BLIK
+            firefly.update_transaction.assert_awaited_once()
+            renewed = {**pair, "revision": outcome["updated_pair_revision"]}
+            after = await compare([renewed])
+            assert after.json()["dropped_manual_pairs"] == 0
+            assert after.json()["comparison"]["rows"][0]["manual_pair"] == renewed
 
     asyncio.run(exercise())
 

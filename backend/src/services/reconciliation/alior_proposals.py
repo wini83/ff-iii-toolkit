@@ -56,18 +56,21 @@ _BLIK_BRAND_SEPARATORS = str.maketrans("", "", " -")
 
 
 def proposal_revision(
-    bank: AliorOperation, proposal: AliorTransactionProposals, tx: SimplifiedTx
+    bank: AliorOperation,
+    proposal: AliorTransactionProposals,
+    tx: SimplifiedTx,
+    operation_index: int | None = None,
 ) -> str:
-    data = json.dumps(
-        [
-            transfer_candidate_revision(tx),
-            tx.source_account.name if tx.source_account else None,
-            tx.destination_account.name if tx.destination_account else None,
-            bank.description,
-            proposal.model_dump(mode="json", exclude={"revision"}),
-        ],
-        sort_keys=True,
-    )
+    fields = [
+        transfer_candidate_revision(tx),
+        tx.source_account.name if tx.source_account else None,
+        tx.destination_account.name if tx.destination_account else None,
+        bank.description,
+        proposal.model_dump(mode="json", exclude={"revision"}),
+    ]
+    if operation_index is not None:
+        fields.append(operation_index)
+    data = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -547,7 +550,7 @@ def add_alior_proposals(
     for row in rows:
         if not row.bank or not row.firefly:
             continue
-        if len(row.bank) != 1 or len(row.firefly) != 1:
+        if row.pairing is not None or len(row.bank) != 1 or len(row.firefly) != 1:
             if any(
                 normalize_alior_description(bank.description).kind != "other"
                 for bank in row.bank
@@ -685,5 +688,8 @@ def add_alior_proposals(
     for row in rows:
         if (proposal := row.proposals) is not None:
             proposal.revision = proposal_revision(
-                row.bank[0], proposal, txs[proposal.transaction_id]
+                row.bank[0],
+                proposal,
+                txs[proposal.transaction_id],
+                row.manual_pair.operation_index if row.manual_pair else None,
             )
