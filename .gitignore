@@ -217,6 +217,7 @@ vite.config.ts.timestamp-*
 backend/.env
 backend/data/
 deploy/.env
+deploy/.env.deploy.lock
 deploy/backend.env
 
 # Marimo

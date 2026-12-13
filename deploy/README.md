@@ -35,6 +35,22 @@ the API there as well. Reload that proxy after changing its configuration.
 The `backend-data` named volume preserves the SQLite database across image
 updates.
 
+## Update to the latest published release
+
+From the repository root, run `scripts/deploy-latest.sh --check` to see the
+configured image tag and the latest stable GitHub release. Run
+`scripts/deploy-latest.sh` to apply the update. The script uses Bash, Docker
+Compose with `up --wait`, curl, Python 3 and flock.
+
+GitHub releases use tags such as `v3.12.0`. Set `FF_III_TOOLKIT_VERSION=3.12.0`
+in `deploy/.env` because both GHCR images use the tag without the `v`. The
+script pulls both versioned images before updating the environment file. It
+waits for the backend and frontend to respond, then reloads Nginx so it resolves
+the new containers. If a rollout fails after switching versions, it restores the
+previous environment file and attempts to restart the previous containers.
+The backend runs database migrations at startup. Container rollback does not
+revert database migrations.
+
 ## Roll back
 
 Set `FF_III_TOOLKIT_VERSION` in `deploy/.env` to the previously verified
@@ -74,8 +90,17 @@ This overlay preserves the proxy, certificates, data mount, UI settings, and
 ZeroTier bindings. Only the API joins the new Redis network; Redis does not join
 `firefly_net`.
 
-1. Back up `docker-compose.yml` and `.env`. Set both toolkit image tags in the
-   base file to the release containing this change (`3.3.4` does not include it).
+1. Back up `docker-compose.yml` and `.env`. Set `FF_III_TOOLKIT_VERSION` in
+   `.env` to the toolkit image version without the `v` prefix. The overlay uses
+   that tag for both toolkit services. Set the same variable in the two
+   `image:` entries in the base Compose file if you also run it on its own:
+
+   ```yaml
+   # Under ff-iii-toolkit-api
+   image: ghcr.io/wini83/ff-iii-toolkit-backend:${FF_III_TOOLKIT_VERSION:?Set FF_III_TOOLKIT_VERSION in .env}
+   # Under ff-iii-toolkit-ui
+   image: ghcr.io/wini83/ff-iii-toolkit-frontend:${FF_III_TOOLKIT_VERSION:?Set FF_III_TOOLKIT_VERSION in .env}
+   ```
 2. Validate and apply:
 
    ```sh
@@ -88,7 +113,8 @@ ZeroTier bindings. Only the API joins the new Redis network; Redis does not join
 
    Expect `PONG` and `external_services.redis=ok`. Use both `-f` arguments for
    subsequent updates, otherwise Redis configuration will be omitted.
-3. To roll back, restore both previous image tags and recreate from the base file:
+3. To roll back and remove Redis, restore the previous image version in
+   `.env` and recreate from the base file:
 
    ```sh
    docker compose -f docker-compose.yml pull
@@ -104,6 +130,15 @@ ZeroTier bindings. Only the API joins the new Redis network; Redis does not join
 
    The base file has no `REDIS_URL`, so the recreated API no longer depends on
    Redis. Keep `./data`; do not use `down --volumes`.
+
+Copy `scripts/deploy-latest.sh` beside the VPS `docker-compose.yml`. From that
+directory, use `./deploy-latest.sh --vps --check` to check for an update or
+`./deploy-latest.sh --vps` to install it. This mode uses
+`ff-iii-toolkit-api`, `ff-iii-toolkit-ui` and `ff-iii-edge-proxy`. If Redis
+is configured in a separate overlay, prefix the command with
+`COMPOSE_OVERLAY=compose.vps-redis.yaml`. Set `PROXY_SERVICE` to your Nginx
+service name if it differs, or to an empty string if you manage the proxy
+outside Compose.
 
 For the repository production stack, version rollback follows the standard
 procedure above. To disable Redis while retaining the new backend version,
