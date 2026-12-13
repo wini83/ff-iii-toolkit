@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { mockScreening } from './screening-fixture';
 
 test('confirms an ambiguous account, restores the comparison and asks for a new PDF on expiry', async ({
   page
@@ -592,6 +593,23 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     duplicate.getByRole('link', { name: 'Open transaction #29 in Firefly' })
   ).toBeVisible();
 
+  const actionable = page.getByRole('checkbox', { name: 'Show only actionable operations' });
+  await expect(actionable).not.toBeChecked();
+  await actionable.check();
+  await expect(extra).toHaveCount(0);
+  await expect(cards.filter({ hasText: 'Missing operation' })).toHaveCount(0);
+  await expect(duplicate.getByLabel('Firefly entry to keep')).toBeVisible();
+  await expect(
+    cards
+      .filter({ has: page.getByRole('heading', { name: 'Proposed corrections for Firefly #33' }) })
+      .getByRole('checkbox', { name: 'Confirm these entries are the same BLIK payment' })
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Missing (1)' }).click();
+  await expect(page.getByText('No actionable operations in this view.')).toBeVisible();
+  await actionable.uncheck();
+  await expect(cards.filter({ hasText: 'Missing operation' })).toBeVisible();
+  await attention.click();
+
   const comparisonsBeforeSelection = comparisons;
   const showAssigned = page.getByRole('checkbox', {
     name: 'Show suggested changes to assigned counterparties'
@@ -826,4 +844,200 @@ test('confirms an ambiguous account, restores the comparison and asks for a new 
     'Preview expired or unavailable. Upload the PDF again.'
   );
   await expect(page.getByRole('heading', { name: 'Operations' })).toHaveCount(0);
+});
+
+test('manually pairs part of a group, unpairs it and uses the normal corrections flow', async ({
+  page
+}) => {
+  await mockScreening(page);
+  const previewId = 'a67ffaa6-ec36-4839-9e45-41913e0461b0';
+  const root = `/api/reconciliation/alior/previews/${previewId}`;
+  const account = { id: 9, name: 'Alior account' };
+  const bank = ['First merchant', 'Second merchant'].map((description, i) => ({
+    booking_date: '2026-09-11',
+    operation_date: '2026-09-10',
+    description,
+    amount: '-18.00',
+    running_balance: String(100 - (i + 1) * 18),
+    page: 5
+  }));
+  const firefly = ['Firefly entry A', 'Firefly entry B'].map((description, i) => ({
+    id: i + 21,
+    description,
+    date: '2026-09-11',
+    type: 'withdrawal'
+  }));
+  const statement = {
+    id: previewId,
+    expires_at: new Date(Date.now() + 1800_000).toISOString(),
+    account: '11111111111111111111111111',
+    currency: 'PLN',
+    date_from: '2026-09-01',
+    date_to: '2026-09-30',
+    opening_balance: '100.00',
+    closing_balance: '64.00',
+    operations: bank
+  };
+  const pair = { operation_index: 1, transaction_id: 21, revision: 'a'.repeat(64) };
+  const confirmedPair = { ...pair, proof: 'e'.repeat(64) };
+  const renewedPair = { ...pair, revision: 'c'.repeat(64), proof: 'd'.repeat(64) };
+  let applied = false;
+  let writes = 0;
+  await page.route(
+    (url) => url.pathname.startsWith(root),
+    async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === root) return route.fulfill({ json: statement });
+      if (url.pathname.endsWith('/daily-balances')) {
+        return route.fulfill({ json: { currency: 'PLN', days: [] } });
+      }
+      if (url.pathname.endsWith('/comparison')) {
+        const manual = route.request().method() === 'POST';
+        const activePair = applied ? renewedPair : confirmedPair;
+        if (manual) {
+          expect(route.request().postDataJSON()).toEqual({
+            account_id: 9,
+            manual_pairs: [applied ? renewedPair : pair]
+          });
+        }
+        const group = {
+          currency: 'PLN',
+          amount: '-18.00',
+          status: 'balanced_group',
+          reason: 'generic_blik',
+          bank: manual ? [bank[0]] : bank,
+          firefly: manual ? [firefly[1]] : firefly,
+          pairing: {
+            operation_indices: manual ? [0] : [0, 1],
+            revisions: manual ? { 22: 'b'.repeat(64) } : { 21: pair.revision, 22: 'b'.repeat(64) }
+          }
+        };
+        const rows = manual
+          ? [
+              {
+                currency: 'PLN',
+                amount: '-18.00',
+                status: 'confirmed',
+                reason: 'manual_pair',
+                bank: [bank[1]],
+                firefly: [firefly[0]],
+                manual_pair: activePair,
+                proposals: applied
+                  ? null
+                  : {
+                      transaction_id: 21,
+                      page: 5,
+                      revision: 'f'.repeat(64),
+                      mcc: { tag: 'mcc-5999' }
+                    }
+              },
+              group
+            ]
+          : [group];
+        return route.fulfill({
+          json: {
+            account,
+            accounts: [account],
+            firefly_url: 'https://firefly.example/ledger',
+            comparison: {
+              rows: [
+                ...rows,
+                {
+                  currency: 'PLN',
+                  amount: '-20.00',
+                  status: 'balanced_group',
+                  reason: 'generic_blik',
+                  bank: [{ ...bank[0], description: 'BLIK - incomplete domain' }],
+                  firefly: [{ ...firefly[0], id: 35 }],
+                  proposal_review: 'The BLIK payment domain is incomplete or unreadable.'
+                },
+                {
+                  currency: 'PLN',
+                  amount: '-18.00',
+                  status: 'confirmed',
+                  reason: 'card_merchant',
+                  bank: [{ ...bank[0], description: 'Unrelated card payment' }],
+                  firefly: [{ ...firefly[0], id: 33 }],
+                  proposals: {
+                    transaction_id: 33,
+                    page: 5,
+                    revision: 'd'.repeat(64),
+                    mcc: { tag: 'mcc-5812' }
+                  }
+                }
+              ],
+              skipped_invalid: 0,
+              skipped_multipart: 0
+            }
+          }
+        });
+      }
+      if (url.pathname.includes('/corrections/progress/')) {
+        return route.fulfill({ json: { outcomes: [] } });
+      }
+      if (url.pathname.endsWith('/corrections')) {
+        const body = route.request().postDataJSON();
+        expect(body.manual_pairs).toEqual([confirmedPair]);
+        expect(body.selections).toEqual([
+          {
+            transaction_id: 21,
+            revision: 'f'.repeat(64),
+            enrich_blik: false,
+            add_mcc: true,
+            confirm_pair: false,
+            create_expense_account: false,
+            confirm_name: false
+          }
+        ]);
+        writes += 1;
+        applied = true;
+        return route.fulfill({
+          json: {
+            outcomes: [{ transaction_id: 21, status: 'applied', updated_manual_pair: renewedPair }]
+          }
+        });
+      }
+      return route.fulfill({ json: {} });
+    }
+  );
+
+  await page.goto(`/tx/statement-review?preview_id=${previewId}&account_id=9`);
+  const group = page.getByRole('article').filter({ hasText: 'Group counts agree' });
+  const match = page.getByRole('article').filter({ hasText: 'Manually matched pair' });
+  const selectSecond = group.getByLabel('Firefly match for Alior entry 2');
+  const unrelated = page.getByRole('checkbox', { name: 'Add tag mcc-5812' });
+  await expect(unrelated).toBeChecked();
+  const domainReview = page.getByText('The BLIK payment domain is incomplete or unreadable.');
+  await expect(domainReview).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Show only actionable operations' }).check();
+  await expect(domainReview).toHaveCount(0);
+  await unrelated.uncheck();
+  await group.getByRole('button', { name: 'Match manually' }).click();
+  await selectSecond.selectOption('21');
+  await expect(
+    group.getByLabel('Firefly match for Alior entry 1').locator('option[value="21"]')
+  ).toBeDisabled();
+  await group.getByRole('button', { name: 'Confirm selected pairs' }).click();
+  await expect(match).toContainText('Second merchant');
+  await expect(
+    match.getByRole('link', { name: 'Open transaction #21 in Firefly' })
+  ).toHaveAttribute('href', 'https://firefly.example/ledger/transactions/show/21');
+  await expect(group).toContainText('First merchant');
+  await expect(group).not.toContainText('Second merchant');
+  await expect(unrelated).not.toBeChecked();
+  expect(writes).toBe(0);
+
+  await match.getByRole('button', { name: 'Unpair entries' }).click();
+  await expect(match).toHaveCount(0);
+  await expect(unrelated).not.toBeChecked();
+  await expect(group).toContainText('Second merchant');
+  await group.getByRole('button', { name: 'Match manually' }).click();
+  await selectSecond.selectOption('21');
+  await group.getByRole('button', { name: 'Confirm selected pairs' }).click();
+  await expect(match.getByRole('checkbox', { name: 'Add tag mcc-5999' })).toBeChecked();
+  await page.getByRole('button', { name: 'Apply selected corrections' }).click();
+  await expect(page.getByRole('region', { name: 'Correction results' })).toContainText('Applied');
+  await expect(match.getByRole('button', { name: 'Unpair entries' })).toBeEnabled();
+  await expect(unrelated).not.toBeChecked();
+  expect(writes).toBe(1);
 });

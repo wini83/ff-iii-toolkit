@@ -53,21 +53,28 @@ _BLIK_COMPANY_SUFFIX = re.compile(
     r" (?:ltd\.?|limited|sp\. z o\.o\.|spółka z ograniczoną odpowiedzialnością)$"
 )
 _BLIK_BRAND_SEPARATORS = str.maketrans("", "", " -")
+_BLIK_BANK_SUFFIX = " bank polska"
+_BLIK_QUOTED_COMPANY = re.compile(
+    r'^"([^"]+)" (spółka(?: akcyjna| z ograniczoną odpowiedzialnością)?)(?= |$)'
+)
 
 
 def proposal_revision(
-    bank: AliorOperation, proposal: AliorTransactionProposals, tx: SimplifiedTx
+    bank: AliorOperation,
+    proposal: AliorTransactionProposals,
+    tx: SimplifiedTx,
+    operation_index: int | None = None,
 ) -> str:
-    data = json.dumps(
-        [
-            transfer_candidate_revision(tx),
-            tx.source_account.name if tx.source_account else None,
-            tx.destination_account.name if tx.destination_account else None,
-            bank.description,
-            proposal.model_dump(mode="json", exclude={"revision"}),
-        ],
-        sort_keys=True,
-    )
+    fields = [
+        transfer_candidate_revision(tx),
+        tx.source_account.name if tx.source_account else None,
+        tx.destination_account.name if tx.destination_account else None,
+        bank.description,
+        proposal.model_dump(mode="json", exclude={"revision"}),
+    ]
+    if operation_index is not None:
+        fields.append(operation_index)
+    data = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -94,8 +101,19 @@ def _blik_note_recipients(tx: SimplifiedTx, amount: Decimal) -> dict[str, str]:
     }
 
 
+def _blik_label_matches(evidence: AliorDescriptionEvidence, name: str) -> bool:
+    if not evidence.payment_domain or not evidence.blik_merchant_label:
+        return False
+    country = evidence.payment_domain.rsplit(".", 1)[-1]
+    label = normalize_title(evidence.blik_merchant_label)
+    return label == name or (len(country) == 2 and label == f"{name} {country}")
+
+
 def _matching_blik_recipient(
-    evidence: AliorDescriptionEvidence, recipients: dict[str, str]
+    evidence: AliorDescriptionEvidence,
+    recipients: dict[str, str],
+    *,
+    accept_legacy_company_format: bool = False,
 ) -> str | None:
     if len(recipients) != 1:
         return None
@@ -103,6 +121,17 @@ def _matching_blik_recipient(
     name, display_name = next(iter(recipients.items()))
     domain = evidence.payment_domain
     if evidence.blik_recipient_details == name or domain == name.removeprefix("www."):
+        return display_name
+    if accept_legacy_company_format and _blik_label_matches(evidence, name):
+        return display_name
+    if (
+        accept_legacy_company_format
+        and domain
+        and (
+            company := _BLIK_QUOTED_COMPANY.match(evidence.blik_recipient_details or "")
+        )
+        and f"{company[1]} {company[2]}" == name
+    ):
         return display_name
 
     # Alior may join the recipient name and address. Require corroboration
@@ -112,6 +141,8 @@ def _matching_blik_recipient(
     if re.search(rf"(?<![\w.-]){re.escape(domain)}(?![\w.-])", name):
         return display_name
     company = _BLIK_COMPANY_SUFFIX.sub("", name)
+    if accept_legacy_company_format:
+        company = company.removesuffix(_BLIK_BANK_SUFFIX)
     if company != name and domain.count(".") == 1:
         brand = domain.split(".", 1)[0]
         if company.translate(_BLIK_BRAND_SEPARATORS) == brand.translate(
@@ -181,6 +212,18 @@ def _blik_expense_candidates(
     return list(candidates.values()), bool(candidates)
 
 
+def _legacy_blik_base(tx: SimplifiedTx) -> str | None:
+    if TxTag.blik_done not in tx.tags:
+        return None
+    base, _, suffix = tx.description.partition(";")
+    if (
+        normalize_title(base) == "blik - płatność w internecie"
+        and normalize_title(suffix) == "płatność blik w internecie"
+    ):
+        return base.strip()
+    return None
+
+
 def _blik_proposal(
     bank: AliorOperation,
     evidence: AliorDescriptionEvidence,
@@ -188,7 +231,14 @@ def _blik_proposal(
     tx: SimplifiedTx,
     currency: str,
     manual_reason: str | None,
+    legacy_base: str | None = None,
 ) -> AliorBlikProposal | None:
+    if legacy_base and (domain := evidence.payment_domain):
+        return AliorBlikProposal(
+            evidence=f"Payment domain: {domain}",
+            description=None if manual_reason else f"{legacy_base};##{domain}",
+            manual_reason=manual_reason,
+        )
     if not evidence.kind.startswith("blik_") or TxTag.blik_done in tx.tags:
         return None
     parts = []
@@ -260,6 +310,7 @@ def _counterparty_proposal(
     matched_blik_reference: bool,
     blik_recipient: str | None,
     confirm_p2p_pair: bool,
+    prefer_blik_domain_name: bool = False,
 ) -> AliorCounterpartyProposal | None:
     outgoing = bank.amount < 0
     current = tx.destination_account if outgoing else tx.source_account
@@ -295,10 +346,18 @@ def _counterparty_proposal(
         merchant = imported.card_merchant or evidence.card_merchant
     elif outgoing and evidence.kind == "blik_online":
         domain = evidence.payment_domain
+        if domain and evidence.payment_domain_from_online_field:
+            return AliorCounterpartyProposal(
+                evidence=f"Online payment domain: {domain}",
+                has_existing_assignment=has_existing_assignment,
+                manual_reason=manual_reason
+                or "Verify the merchant in Firefly before assigning a counterparty.",
+            )
         if (
             not domain
             and matched_blik_reference
             and not evidence.has_conflicting_payment_domains
+            and not evidence.has_invalid_payment_domain
         ):
             domain = imported.payment_domain
     name = (
@@ -487,7 +546,9 @@ def _counterparty_proposal(
         )
     # A merchant name or payment domain can name a new expense account. A
     # transfer account number by itself cannot name one.
-    new_name = name if outgoing and name and not targets and not manual_reason else None
+    new_name = None
+    if outgoing and name and not targets and not manual_reason:
+        new_name = domain if prefer_blik_domain_name and domain else name
     if requires_name_confirmation:
         manual_reason = (
             "The statement merchant name appears incomplete. Confirm the account name."
@@ -547,7 +608,7 @@ def add_alior_proposals(
     for row in rows:
         if not row.bank or not row.firefly:
             continue
-        if len(row.bank) != 1 or len(row.firefly) != 1:
+        if row.pairing is not None or len(row.bank) != 1 or len(row.firefly) != 1:
             if any(
                 normalize_alior_description(bank.description).kind != "other"
                 for bank in row.bank
@@ -570,10 +631,18 @@ def add_alior_proposals(
             and bank.booking_date == tx.date
             else {}
         )
-        blik_recipient = _matching_blik_recipient(evidence, blik_recipients)
+        legacy_base = _legacy_blik_base(tx)
         same_domain = (
-            evidence.payment_domain
+            evidence.payment_domain is not None
             and evidence.payment_domain == imported.payment_domain
+        )
+        blik_recipient = _matching_blik_recipient(
+            evidence,
+            blik_recipients,
+            accept_legacy_company_format=legacy_base is not None or same_domain,
+        )
+        legacy_repair = (
+            legacy_base if blik_recipient and evidence.payment_domain else None
         )
         strong_pair = (
             row.status == "confirmed"
@@ -584,15 +653,23 @@ def add_alior_proposals(
             or (row.reason == "generic_blik" and (same_domain or blik_recipient))
         )
         confirm_blik_pair = (
-            not strong_pair
+            (not strong_pair or legacy_repair is not None)
             and row.status == "balanced_group"
             and row.reason == "generic_blik"
             and evidence.kind == imported.kind == "blik_online"
             and evidence.payment_domain is not None
-            and evidence.blik_recipient_details is not None
+            and (
+                legacy_repair is not None
+                or (
+                    TxTag.blik_done not in tx.tags
+                    and (
+                        evidence.payment_domain_from_statement_field
+                        or evidence.blik_recipient_details is not None
+                    )
+                )
+            )
             and imported.payment_domain is None
             and imported.payment_reference is None
-            and TxTag.blik_done not in tx.tags
             and tx.type.value == "withdrawal"
             and bank.booking_date == tx.date
         )
@@ -605,11 +682,16 @@ def add_alior_proposals(
             manual_reason = "The booking dates differ."
         if evidence.payment_domain and imported.payment_domain and not same_domain:
             manual_reason = "The payment domains in Alior and Firefly differ."
+        domain_issue = None
         if (
             evidence.has_conflicting_payment_domains
             or imported.has_conflicting_payment_domains
         ):
-            manual_reason = "Several payment domains appear in the evidence."
+            domain_issue = "Several payment domains appear in the evidence."
+        elif evidence.has_invalid_payment_domain or imported.has_invalid_payment_domain:
+            domain_issue = "The BLIK payment domain is incomplete or unreadable."
+        if domain_issue:
+            manual_reason = domain_issue
         if (
             blik_recipients
             and (evidence.blik_recipient_details or evidence.payment_domain)
@@ -622,7 +704,9 @@ def add_alior_proposals(
         if tx.transaction_journal_id is None:
             manual_reason = "Firefly did not provide a transaction journal ID."
 
-        blik = _blik_proposal(bank, evidence, imported, tx, row.currency, manual_reason)
+        blik = _blik_proposal(
+            bank, evidence, imported, tx, row.currency, manual_reason, legacy_repair
+        )
         code = evidence.merchant_category_code
         mcc = (
             _mcc_proposal(code, tx.tags)
@@ -642,6 +726,16 @@ def add_alior_proposals(
             manual_reason,
             matched_blik_reference=row.reason == "blik_reference",
             blik_recipient=blik_recipient,
+            prefer_blik_domain_name=legacy_repair is not None
+            or (
+                same_domain
+                and blik_recipient is not None
+                and (
+                    (evidence.blik_recipient_details or "").startswith('"')
+                    or normalize_title(blik_recipient).endswith(_BLIK_BANK_SUFFIX)
+                    or _blik_label_matches(evidence, normalize_title(blik_recipient))
+                )
+            ),
             confirm_p2p_pair=(
                 row.reason == "unknown_counterparty"
                 and evidence.kind == imported.kind == "p2p"
@@ -650,6 +744,8 @@ def add_alior_proposals(
                 and bank.booking_date == tx.date
             ),
         )
+        if domain_issue and not (blik or counterparty):
+            row.proposal_review = domain_issue
         if blik or mcc or counterparty:
             row.proposals = AliorTransactionProposals(
                 transaction_id=tx.id,
@@ -685,5 +781,8 @@ def add_alior_proposals(
     for row in rows:
         if (proposal := row.proposals) is not None:
             proposal.revision = proposal_revision(
-                row.bank[0], proposal, txs[proposal.transaction_id]
+                row.bank[0],
+                proposal,
+                txs[proposal.transaction_id],
+                row.manual_pair.operation_index if row.manual_pair else None,
             )

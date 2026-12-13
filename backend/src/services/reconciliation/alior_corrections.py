@@ -13,9 +13,12 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from services.reconciliation.alior_matching import (
+    MAX_MANUAL_PAIRS,
+    AliorManualPair,
     AliorOperationResult,
     AliorTransactionProposals,
 )
+from services.reconciliation.alior_pairing import ManualPairContext
 from services.reconciliation.alior_proposals import proposal_revision
 from services.reconciliation.alior_transfers import transfer_candidate_revision
 from services.statement_counterparties import assignment_restriction
@@ -41,12 +44,16 @@ class CorrectionBatch(BaseModel):
     selections: list[CorrectionSelection] = Field(
         min_length=1, max_length=CORRECTIONS_PAGE_SIZE
     )
+    manual_pairs: list[AliorManualPair] = Field(
+        default_factory=list, max_length=MAX_MANUAL_PAIRS
+    )
 
 
 class CorrectionOutcome(BaseModel):
     transaction_id: int
     status: Literal["applied", "rejected", "pending_verification", "not_processed"]
     detail: str | None = None
+    updated_manual_pair: AliorManualPair | None = None
 
 
 class CorrectionResult(BaseModel):
@@ -242,6 +249,7 @@ async def apply_corrections(
     rows: list[AliorOperationResult],
     selections: list[CorrectionSelection],
     progress: Callable[[CorrectionResult], Awaitable[None]] | None = None,
+    pairing_context: ManualPairContext | None = None,
 ) -> CorrectionResult:
     proposals = {row.proposals.transaction_id: row for row in rows if row.proposals}
     work: list[
@@ -268,6 +276,7 @@ async def apply_corrections(
     stopped = False
     for selection, row, proposal in work:
         tx_id = selection.transaction_id
+        operation_index = row.manual_pair.operation_index if row.manual_pair else None
         if stopped or asyncio.get_running_loop().time() >= deadline:
             outcomes.append(
                 CorrectionOutcome(transaction_id=tx_id, status="not_processed")
@@ -278,7 +287,7 @@ async def apply_corrections(
             async with asyncio.timeout_at(deadline):
                 current = await client.get_transaction(tx_id)
                 if (
-                    proposal_revision(row.bank[0], proposal, current)
+                    proposal_revision(row.bank[0], proposal, current, operation_index)
                     != selection.revision
                 ):
                     raise CorrectionsChanged("The Firefly transaction changed.")
@@ -300,7 +309,9 @@ async def apply_corrections(
                         resolved_accounts[group] = target
                     current = await client.get_transaction(tx_id)
                     if (
-                        proposal_revision(row.bank[0], proposal, current)
+                        proposal_revision(
+                            row.bank[0], proposal, current, operation_index
+                        )
                         != selection.revision
                     ):
                         raise CorrectionsChanged("The Firefly transaction changed.")
@@ -319,7 +330,16 @@ async def apply_corrections(
                 after = await client.get_transaction(tx_id)
                 if not verified(current, after, update):
                     raise WriteUnverified("Could not verify the correction in Firefly.")
-            outcome = CorrectionOutcome(transaction_id=tx_id, status="applied")
+            updated_pair = None
+            if row.manual_pair and pairing_context:
+                updated_pair = pairing_context.confirm(
+                    row.manual_pair.model_copy(
+                        update={"revision": transfer_candidate_revision(after)}
+                    )
+                )
+            outcome = CorrectionOutcome(
+                transaction_id=tx_id, status="applied", updated_manual_pair=updated_pair
+            )
         except CorrectionsChanged as exc:
             outcome = CorrectionOutcome(
                 transaction_id=tx_id, status="rejected", detail=str(exc)

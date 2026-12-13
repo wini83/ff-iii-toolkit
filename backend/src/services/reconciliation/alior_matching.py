@@ -51,7 +51,13 @@ Status = Literal[
 ]
 Reason = (
     Evidence
-    | Literal["multiple_candidates", "date_difference", "no_candidate", "zero_amount"]
+    | Literal[
+        "multiple_candidates",
+        "date_difference",
+        "no_candidate",
+        "zero_amount",
+        "manual_pair",
+    ]
 )
 _STRONG = {
     "card_merchant",
@@ -154,6 +160,21 @@ class AliorOwnTransfer(BaseModel):
     manual_reason: str | None = None
 
 
+MAX_MANUAL_PAIRS = 2000
+
+
+class AliorManualPair(BaseModel):
+    operation_index: int = Field(ge=0)
+    transaction_id: int = Field(gt=0)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    proof: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class AliorPairingOptions(BaseModel):
+    operation_indices: list[int]
+    revisions: dict[int, str] = Field(default_factory=dict)
+
+
 class AliorOperationResult(BaseModel):
     bank: list[AliorOperation]
     firefly: list[AliorFireflyOperation]
@@ -165,6 +186,8 @@ class AliorOperationResult(BaseModel):
     proposals: AliorTransactionProposals | None = None
     proposal_review: str | None = None
     own_transfer: AliorOwnTransfer | None = None
+    pairing: AliorPairingOptions | None = None
+    manual_pair: AliorManualPair | None = None
 
 
 class AliorOperationsComparison(BaseModel):
@@ -231,6 +254,11 @@ def _transfer_evidence(
     tx: SimplifiedTx,
     accounts_by_id: dict[int, SimplifiedAccount],
 ) -> Evidence | None:
+    title_match = has_matching_transfer_title(bank, imported, tx.description)
+    # A phone-transfer title identifies the operation independently of the
+    # counterparty account, which may be a placeholder or a processing account.
+    if bank.kind == "p2p" and title_match:
+        return "exact_description"
     counterparty, account = _counterparty_accounts(tx, operation.amount, accounts_by_id)
     if any(
         normalize_title(candidate.name) in UNKNOWN_ACCOUNTS
@@ -245,11 +273,6 @@ def _transfer_evidence(
         if bank.transfer_reference != imported.transfer_reference:
             return None
         reference_match = True
-    title_match = has_matching_transfer_title(bank, imported, tx.description)
-    # Alior may print a shared processing account for phone transfers. A
-    # different IBAN on a Firefly contact does not rule out that transaction.
-    if bank.kind == "p2p" and title_match:
-        return "exact_description"
     if (
         bank_account
         and numbers
@@ -350,6 +373,36 @@ def _components(
         yield sorted(bank_ids), sorted(firefly_ids)
 
 
+def _has_full_assignment(edges: dict[int, dict[int, Evidence]]) -> bool:
+    """Check that the remaining entries can each use a distinct candidate."""
+    assigned: dict[int, int] = {}
+    owners: dict[int, int] = {}
+    for start in sorted(edges, key=lambda bank_id: len(edges[bank_id])):
+        queue = deque([start])
+        reached_from: dict[int, int] = {}
+        free = None
+        while queue and free is None:
+            bank_id = queue.popleft()
+            for tx_id in edges[bank_id]:
+                if tx_id in reached_from:
+                    continue
+                reached_from[tx_id] = bank_id
+                if (owner := owners.get(tx_id)) is None:
+                    free = tx_id
+                    break
+                queue.append(owner)
+        if free is None:
+            return False
+        # Move existing assignments along the path to free a slot for start.
+        while free is not None:
+            bank_id = reached_from[free]
+            previous = assigned.get(bank_id)
+            assigned[bank_id] = free
+            owners[free] = bank_id
+            free = previous
+    return True
+
+
 def _booking_components(
     edges: dict[int, dict[int, Evidence]],
 ) -> Iterator[tuple[list[int], list[int], dict[int, dict[int, Evidence]]]]:
@@ -365,15 +418,44 @@ def _booking_components(
         strong_targets = {
             tx_id for candidates in strong.values() for tx_id in candidates
         }
-        # We can ignore weak cross-pairings only when every entry in the group
-        # already has one unique strong counterpart.
         if len(bank_ids) == len(firefly_ids) == len(strong_targets) and all(
             len(candidates) == 1 for candidates in strong.values()
         ):
             for bank_id, candidates in strong.items():
                 yield [bank_id], list(candidates), strong
-        else:
+            continue
+
+        # A strong entry with just one compatible candidate must use that
+        # candidate in any assignment that covers the entire group.
+        forced = {
+            bank_id: candidates
+            for bank_id, candidates in strong.items()
+            if candidates and len(edges[bank_id]) == 1
+        }
+        reserved = {tx_id for candidates in forced.values() for tx_id in candidates}
+        if (
+            not forced
+            or len(bank_ids) != len(firefly_ids)
+            or len(reserved) != len(forced)
+        ):
             yield bank_ids, firefly_ids, edges
+            continue
+        remaining = {
+            bank_id: {
+                tx_id: reason
+                for tx_id, reason in edges[bank_id].items()
+                if tx_id not in reserved
+            }
+            for bank_id in bank_ids
+            if bank_id not in forced
+        }
+        if not _has_full_assignment(remaining):
+            yield bank_ids, firefly_ids, edges
+            continue
+        for bank_id, candidates in forced.items():
+            yield [bank_id], list(candidates), forced
+        for remaining_bank, remaining_firefly in _components(remaining):
+            yield remaining_bank, remaining_firefly, remaining
 
 
 def _classify(
@@ -405,6 +487,7 @@ def compare_alior_operations(
     *,
     skipped_multipart: int,
     skipped_invalid: int,
+    confirmed_pairs: list[AliorManualPair] | None = None,
 ) -> AliorOperationsComparison:
     indexed: dict[tuple[date, str, Decimal], list[SimplifiedTx]] = defaultdict(list)
     live: dict[int, tuple[SimplifiedTx, Decimal]] = {}
@@ -432,6 +515,7 @@ def compare_alior_operations(
     rows: list[AliorOperationResult] = []
     used_bank: set[int] = set()
     used_firefly: set[int] = set()
+    remaining_of_paired_group: set[int] = set()
 
     # Prefer strong evidence on the booking day, then on alternate dates.
     # Weak same-day candidates must not hide a better candidate on another day.
@@ -470,6 +554,49 @@ def compare_alior_operations(
             if candidates:
                 edges[index] = candidates
 
+        if phase == "booking" and confirmed_pairs:
+            restored = [
+                pair
+                for pair in confirmed_pairs
+                if pair.transaction_id in edges.get(pair.operation_index, {})
+            ]
+            restored_indices = {pair.operation_index for pair in restored}
+            for bank_ids, _ in _components(edges):
+                if restored_indices.intersection(bank_ids):
+                    remaining_of_paired_group.update(bank_ids)
+            for pair in restored:
+                bank = operations[pair.operation_index]
+                rows.append(
+                    AliorOperationResult(
+                        bank=[bank],
+                        firefly=[
+                            _firefly_operation(
+                                *live[pair.transaction_id], accounts_by_id
+                            )
+                        ],
+                        amount=bank.amount,
+                        currency=statement.currency,
+                        status="confirmed",
+                        reason="manual_pair",
+                        manual_pair=pair,
+                    )
+                )
+                used_bank.add(pair.operation_index)
+                used_firefly.add(pair.transaction_id)
+            if restored:
+                edges = {
+                    idx: remaining
+                    for idx, candidates in edges.items()
+                    if idx not in used_bank
+                    and (
+                        remaining := {
+                            tx_id: reason
+                            for tx_id, reason in candidates.items()
+                            if tx_id not in used_firefly
+                        }
+                    )
+                }
+
         components = (
             _booking_components(edges)
             if phase == "booking"
@@ -502,6 +629,10 @@ def compare_alior_operations(
                 if shifted
                 else _classify(bank_ids, firefly_ids, component_edges)
             )
+            from_paired_group = bank_ids[0] in remaining_of_paired_group
+            if from_paired_group and status == "confirmed":
+                # Resolving one entry does not confirm the user's remaining choices.
+                status = "balanced_group"
             rows.append(
                 AliorOperationResult(
                     bank=bank,
@@ -513,6 +644,10 @@ def compare_alior_operations(
                     currency=statement.currency,
                     status=status,
                     reason=reason,
+                    pairing=AliorPairingOptions(operation_indices=bank_ids)
+                    if status == "balanced_group"
+                    and (len(bank_ids) > 1 or from_paired_group)
+                    else None,
                     date_differences=[
                         BookingDateDifference(
                             bank=day, firefly=other, days=(other - day).days

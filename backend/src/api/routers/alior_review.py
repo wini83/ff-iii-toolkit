@@ -35,6 +35,8 @@ from services.reconciliation.alior_corrections import (
     CorrectionsChanged,
     apply_corrections,
 )
+from services.reconciliation.alior_matching import MAX_MANUAL_PAIRS, AliorManualPair
+from services.reconciliation.alior_pairing import ManualPairContext, ManualPairsChanged
 from services.reconciliation.alior_pdf import (
     AliorOperation,
     AliorPdfParseError,
@@ -230,15 +232,48 @@ async def get_comparison(
     store: Store,
     account_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> AliorReview:
+    return await _comparison(preview_id, user, store, account_id)
+
+
+class ManualComparisonRequest(BaseModel):
+    account_id: int = Field(gt=0)
+    manual_pairs: list[AliorManualPair] = Field(max_length=MAX_MANUAL_PAIRS)
+
+
+@router.post("/previews/{preview_id}/comparison")
+async def compare_manual_pairs(
+    preview_id: UUID,
+    body: ManualComparisonRequest,
+    user: User,
+    store: Store,
+) -> AliorReview:
+    return await _comparison(
+        preview_id, user, store, body.account_id, body.manual_pairs
+    )
+
+
+async def _comparison(
+    preview_id: UUID,
+    user: User,
+    store: Store,
+    account_id: int | None,
+    manual_pairs: list[AliorManualPair] | None = None,
+) -> AliorReview:
     entry = await owned_preview(store, preview_id, user)
     client = review_client()
     try:
         review = await compare_alior_statement(
-            client, entry.statement, account_id=account_id
+            client,
+            entry.statement,
+            account_id=account_id,
+            preview_id=preview_id,
+            manual_pairs=manual_pairs,
         )
         return review.model_copy(update={"firefly_url": settings.FIREFLY_URL})
     except InvalidReviewAccount as exc:
         raise HTTPException(422, str(exc)) from exc
+    except ManualPairsChanged as exc:
+        raise HTTPException(409, str(exc)) from exc
     except FireflyAPIError:
         raise HTTPException(
             502, "Could not read Firefly accounts or transactions."
@@ -375,7 +410,12 @@ async def apply_statement_corrections(
         ):
             async with asyncio.timeout(20):
                 review = await compare_alior_statement(
-                    client, entry.statement, account_id=body.account_id
+                    client,
+                    entry.statement,
+                    account_id=body.account_id,
+                    preview_id=preview_id,
+                    manual_pairs=body.manual_pairs,
+                    require_current_pairs=True,
                 )
             result = await apply_corrections(
                 client,
@@ -383,6 +423,7 @@ async def apply_statement_corrections(
                 review.comparison.rows if review.comparison else [],
                 body.selections,
                 progress=progress if x_progress_id is not None else None,
+                pairing_context=ManualPairContext(preview_id, body.account_id),
             )
             if snapshot := getattr(request.app.state, "snapshot_store", None):
                 with suppress(RedisError, SnapshotStoreUnavailable, TimeoutError):
@@ -395,7 +436,7 @@ async def apply_statement_corrections(
             return result
     except InvalidReviewAccount as exc:
         raise HTTPException(422, str(exc)) from exc
-    except CorrectionsChanged as exc:
+    except (CorrectionsChanged, ManualPairsChanged) as exc:
         raise HTTPException(409, str(exc)) from exc
     except LockError as exc:
         raise HTTPException(409, "Another statement update is in progress.") from exc

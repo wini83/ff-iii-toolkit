@@ -30,8 +30,10 @@ _GENERIC_BLIK_TITLES = {
 _ACCOUNT_PREFIX = re.compile(
     r"^(?:pl *)?(?:[0-9]{26}|[0-9]{2}(?: [0-9]{4}){6}) +", re.IGNORECASE
 )
-_DOMAIN = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}"
-_BLIK_DOMAIN = re.compile(rf"(?:^|## *)({_DOMAIN})(?=[ /]|$)")
+_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}")
+_BLIK_DOMAIN_SEPARATOR = re.compile(r"#{2,}")
+_ONLINE_FIELD_SEPARATOR = "#online#"
+_WEB_PURCHASE_SUFFIX = " web_purchase"
 _BLIK_REFERENCE = re.compile(
     r"\bbpid: *([a-z0-9]+)(?![a-z0-9-])|\b(xx[0-9]+xx#[0-9]+(?: [0-9]+)*) *(?=##)"
 )
@@ -39,7 +41,10 @@ _BLIK_PURCHASE_METADATA = re.compile(
     r"\bblik (?:"
     r"order [0-9]+ from\b"
     r"|/opt/[a-z0-9]+/{2,}(?= xx[0-9]+xx#)"
+    r"|/opt/iu/(?P<payment_id>[a-z0-9]+)/{2,} +(?P=payment_id)# *(?=##)"
     r"|payment-[0-9]+(?= *#{2,})"
+    r"|opłata za bilet [0-9a-f]+\.[0-9a-f]+(?= *#{2,})"
+    r"|spłata raty [a-z0-9]+- *[0-9]+(?= *#{2,})"
     # Alior can print 11 hex digits in the last segment. The identifier only
     # marks where the recipient details end.
     r"|[0-9a-f]{8}(?:- *[0-9a-f]{4}){3}- *[0-9a-f]{11,12}(?= +#{2,})"
@@ -100,8 +105,12 @@ class AliorDescriptionEvidence:
     card_merchant: str | None = None
     merchant_category_code: str | None = None
     payment_domain: str | None = None
+    payment_domain_from_statement_field: bool = False
+    payment_domain_from_online_field: bool = False
     has_conflicting_payment_domains: bool = False
+    has_invalid_payment_domain: bool = False
     blik_recipient_details: str | None = None
+    blik_merchant_label: str | None = None
     payment_reference: str | None = None
     counterparty_name: str | None = None
     counterparty_display_name: str | None = None
@@ -109,6 +118,64 @@ class AliorDescriptionEvidence:
     operation_title: str | None = None
     municipal_reference: str | None = None
     transfer_reference: str | None = None
+
+
+def _payment_domain(host: str) -> str | None:
+    domain = host.removeprefix("www.")
+    if (
+        len(domain) <= 253
+        and _DOMAIN.fullmatch(domain)
+        and all(len(label) <= 63 for label in domain.split("."))
+    ):
+        return domain
+    return None
+
+
+def _first_host(details: str) -> str:
+    return details.strip().partition(" ")[0].partition("/")[0]
+
+
+def _strip_web_scheme(details: str) -> str:
+    if details.replace(" ", "").startswith(("http://", "https://")):
+        return details.split("/", 2)[2]
+    return details
+
+
+def _blik_web_field_domains(host: str) -> set[str]:
+    address = _strip_web_scheme(host)
+    hostname, path_separator, _ = address.partition("/")
+    if address != host and not path_separator:
+        # A PDF can cut off a URL before the end of the hostname.
+        return set()
+    parts = hostname.split()
+    if len(parts) > 1:
+        complete = {domain for part in parts if (domain := _payment_domain(part))}
+        if len(complete) > 1:
+            return complete
+        if _payment_domain(parts[0]):
+            # A complete hostname followed by unknown text is ambiguous.
+            return set()
+
+    return {domain} if (domain := _payment_domain("".join(parts))) else set()
+
+
+def _blik_payment_domains(
+    details: str, *, statement: bool
+) -> tuple[set[str], bool, bool]:
+    if statement and details.endswith(_WEB_PURCHASE_SUFFIX):
+        _, separator, host = details.removesuffix(_WEB_PURCHASE_SUFFIX).rpartition("#")
+        domains = _blik_web_field_domains(host) if separator else set()
+        return domains, not domains, len(domains) == 1
+
+    intro, *fields = _BLIK_DOMAIN_SEPARATOR.split(details)
+    domains = {initial} if (initial := _payment_domain(_first_host(intro))) else set()
+    invalid = False
+    for field in fields:
+        if domain := _payment_domain(_first_host(field)):
+            domains.add(domain)
+        else:
+            invalid = True
+    return domains, invalid, False
 
 
 def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
@@ -209,18 +276,40 @@ def normalize_alior_description(description: str) -> AliorDescriptionEvidence:
             if account:
                 details = details[account.end() :]
             metadata = _BLIK_PURCHASE_METADATA.search(details) if account else None
-            domains = {
-                match[1].removeprefix("www.")
-                for match in _BLIK_DOMAIN.finditer(details)
-            }
+            # The online field records the payment platform.
+            online_field = bool(
+                metadata
+                and metadata[0].startswith("blik /opt/")
+                and details.endswith(_WEB_PURCHASE_SUFFIX)
+                and details.find(_ONLINE_FIELD_SEPARATOR, metadata.end()) >= 0
+            )
+            domains, invalid_domain, found_statement_domain = _blik_payment_domains(
+                details, statement=account is not None
+            )
+            domain = (
+                next(iter(domains))
+                if len(domains) == 1 and not invalid_domain
+                else None
+            )
+            merchant_label = None
+            if domain and found_statement_domain and not online_field:
+                prefix = details.rpartition("#")[0]
+                _, separator, label = prefix.rpartition("##")
+                if separator and "#" not in label:
+                    merchant_label = label.strip() or None
             reference = _BLIK_REFERENCE.search(details)
             return AliorDescriptionEvidence(
                 "blik_online",
-                payment_domain=next(iter(domains)) if len(domains) == 1 else None,
+                payment_domain=domain,
+                payment_domain_from_statement_field=domain is not None
+                and found_statement_domain,
+                payment_domain_from_online_field=online_field,
                 has_conflicting_payment_domains=len(domains) > 1,
+                has_invalid_payment_domain=invalid_domain,
                 blik_recipient_details=details[: metadata.start()].strip()
                 if metadata
                 else None,
+                blik_merchant_label=merchant_label,
                 payment_reference=(reference[1] or reference[2]) if reference else None,
                 payment_reference_kind=("bpid" if reference[1] else "order")
                 if reference

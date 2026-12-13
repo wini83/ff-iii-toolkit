@@ -182,6 +182,8 @@ def add_own_transfers(
         imported[tx.id] = normalize_alior_description(tx.description)
     plans: list[AliorOwnTransfer] = []
     for row in rows:
+        if row.pairing is not None or row.manual_pair is not None:
+            continue
         if len(row.bank) != 1 or not row.bank[0].amount:
             continue
         bank = row.bank[0]

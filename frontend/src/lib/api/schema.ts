@@ -578,7 +578,8 @@ export interface paths {
     /** Get Comparison */
     get: operations['get_comparison_api_reconciliation_alior_previews__preview_id__comparison_get'];
     put?: never;
-    post?: never;
+    /** Compare Manual Pairs */
+    post: operations['compare_manual_pairs_api_reconciliation_alior_previews__preview_id__comparison_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1341,6 +1342,17 @@ export interface components {
       /** Tags */
       tags?: string[];
     };
+    /** AliorManualPair */
+    AliorManualPair: {
+      /** Operation Index */
+      operation_index: number;
+      /** Transaction Id */
+      transaction_id: number;
+      /** Revision */
+      revision: string;
+      /** Proof */
+      proof?: string | null;
+    };
     /** AliorMccProposal */
     AliorMccProposal: {
       /** Tag */
@@ -1398,13 +1410,21 @@ export interface components {
             | 'exact_description'
             | 'insufficient_evidence'
           )
-        | ('multiple_candidates' | 'date_difference' | 'no_candidate' | 'zero_amount');
+        | (
+            | 'multiple_candidates'
+            | 'date_difference'
+            | 'no_candidate'
+            | 'zero_amount'
+            | 'manual_pair'
+          );
       /** Date Differences */
       date_differences?: components['schemas']['BookingDateDifference'][];
       proposals?: components['schemas']['AliorTransactionProposals'] | null;
       /** Proposal Review */
       proposal_review?: string | null;
       own_transfer?: components['schemas']['AliorOwnTransfer'] | null;
+      pairing?: components['schemas']['AliorPairingOptions'] | null;
+      manual_pair?: components['schemas']['AliorManualPair'] | null;
     };
     /** AliorOperationsComparison */
     AliorOperationsComparison: {
@@ -1430,6 +1450,15 @@ export interface components {
       /** Manual Reason */
       manual_reason?: string | null;
     };
+    /** AliorPairingOptions */
+    AliorPairingOptions: {
+      /** Operation Indices */
+      operation_indices: number[];
+      /** Revisions */
+      revisions?: {
+        [key: string]: string;
+      };
+    };
     /** AliorReview */
     AliorReview: {
       /** Accounts */
@@ -1441,6 +1470,11 @@ export interface components {
       comparison?: components['schemas']['AliorOperationsComparison'] | null;
       /** Firefly Url */
       firefly_url?: string | null;
+      /**
+       * Dropped Manual Pairs
+       * @default 0
+       */
+      dropped_manual_pairs?: number;
     };
     /** AliorTransactionProposals */
     AliorTransactionProposals: {
@@ -1915,6 +1949,8 @@ export interface components {
       account_id: number;
       /** Selections */
       selections: components['schemas']['CorrectionSelection'][];
+      /** Manual Pairs */
+      manual_pairs?: components['schemas']['AliorManualPair'][];
     };
     /** CorrectionOutcome */
     CorrectionOutcome: {
@@ -1927,6 +1963,7 @@ export interface components {
       status: 'applied' | 'rejected' | 'pending_verification' | 'not_processed';
       /** Detail */
       detail?: string | null;
+      updated_manual_pair?: components['schemas']['AliorManualPair'] | null;
     };
     /** CorrectionResult */
     CorrectionResult: {
@@ -2322,6 +2359,13 @@ export interface components {
       snapshot_timestamp: string;
       /** Firefly Url */
       firefly_url: string | null;
+    };
+    /** ManualComparisonRequest */
+    ManualComparisonRequest: {
+      /** Account Id */
+      account_id: number;
+      /** Manual Pairs */
+      manual_pairs: components['schemas']['AliorManualPair'][];
     };
     /** MonthlyBalances */
     MonthlyBalances: {
@@ -4388,6 +4432,43 @@ export interface operations {
       };
     };
     requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AliorReview'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  compare_manual_pairs_api_reconciliation_alior_previews__preview_id__comparison_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ManualComparisonRequest'];
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {

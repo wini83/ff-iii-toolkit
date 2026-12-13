@@ -1,17 +1,25 @@
 # Wyciąg PDF Alior — reguły korekt i zapis
 
-Propozycje wynikają z [porównania operacji](alior-statement-matching.md). Zwykła korekta dotyczy jednego wpisu z PDF i jednej transakcji w Firefly. Grupy wieloznaczne wymagają ręcznej weryfikacji. Zwykłe korekty pomijają wpisy typu `transfer` w Firefly oraz transakcje z tagiem `do-usuniecia`.
+Propozycje wynikają z [porównania operacji](alior-statement-matching.md). Zwykła korekta dotyczy jednego wpisu z PDF i jednej transakcji w Firefly. W grupie **Group counts agree** można wskazać konkretne pary ręcznie. Aplikacja wylicza dla nich zwykłe propozycje, a przed zapisem ponownie sprawdza aktualność pary. Zwykłe korekty pomijają wpisy typu `transfer` w Firefly oraz transakcje z tagiem `do-usuniecia`.
 
 ## Co aplikacja może zaproponować
 
 | Korekta | Reguła |
 | --- | --- |
-| Uzupełnij BLIK | Jeśli jest wystarczający dowód zgodności, aplikacja może uzupełnić opis, dopisać szczegóły referencji lub domeny do notatek i dodać tag `blik_done`. Przy niektórych ogólnych wpisach BLIK trzeba najpierw potwierdzić parę. |
+| Uzupełnij BLIK | Jeśli jest wystarczający dowód zgodności, aplikacja może uzupełnić opis, dopisać szczegóły referencji lub domeny do notatek i dodać tag `blik_done`. Przy niektórych ogólnych wpisach BLIK trzeba najpierw potwierdzić parę. Można też naprawić zdublowany opis starszego wpisu z tagiem `blik_done`, jeśli odbiorca w notatkach zgadza się z wyciągiem. |
 | Dodaj MCC | Jeśli potwierdzona para ma na wyciągu kod kategorii sprzedawcy, można dodać tag `mcc-XXXX`. Ten sam kod już obecny w Firefly nie wymaga korekty. Inny kod MCC wymaga ręcznego rozstrzygnięcia. |
 | Przypisz kontrahenta | Aplikacja może zastąpić konto typu „unknown” aktywnym kontem kosztów dla wydatku lub kontem przychodów dla wpływu. Istniejące przypisanie do znanego kontrahenta pozostaje do ręcznej weryfikacji. |
 | Utwórz konto kosztów | Gdy wydatek ma wystarczające dane o kontrahencie i brak odpowiedniego konta, aplikacja może zaproponować nazwę. Sam numer rachunku nie wystarcza do nazwania konta. Ucięta nazwa może wymagać potwierdzenia. |
 
+Jeśli w danej grupie jest jeden surowy wpis BLIK po każdej stronie, czytelna domena z oznaczonego pola PDF pozwala pokazać potwierdzenie pary, nawet gdy format identyfikatora operatora jest nieznany. Zgodność daty, kwoty i waluty nadal jest wymagana. Przy kilku takich wpisach wybór par pozostaje ręczny.
+
+Źródłem domeny z pola `WEB_PURCHASE` jest wyłącznie fragment między ostatnim `#` a znacznikiem. Aplikacja usuwa spacje w domenie, więc `##Nazwa sklepu#www.skl ep.pl WEB_PURCHASE` daje `sklep.pl`. W adresie z `http://` lub `https://` pomija protokół i szuka ukośnika za domeną, również jeśli PDF rozdzielił ukośniki w protokole spacją. Adres z protokołem i bez ukośnika za domeną może być ucięty, więc trafia do weryfikacji. Kilka domen w samym fragmencie lub dodatkowy tekst po kompletnej domenie również wymagają sprawdzenia.
+
+Przy naprawie zdublowanego opisu nazwa odbiorcy z notatek może zostać potwierdzona przez etykietę z pola `##nazwa sklepu#domena WEB_PURCHASE`. Etykieta musi odpowiadać całej nazwie odbiorcy. Może też kończyć się dwuliterowym kodem zgodnym z końcówką domeny, jak `PL` przy `.pl`.
+
 Przy wyborze kontrahenta aplikacja bierze pod uwagę dostępne dane, zależnie od rodzaju operacji. Dla karty korzysta z nazwy sprzedawcy i może pokazać dopasowania częściowe. Dla zwykłego przelewu może wskazać konto z numerem rachunku z wyciągu, nawet jeśli inne konto pasuje po nazwie. Dla BLIK domena i dane odbiorcy mogą pomóc wykorzystać wcześniejsze, zgodne przypisania. W zależności od dowodów aplikacja może wskazać preferowane konto albo zostawić wybór użytkownikowi.
+
+Domena z pola `#online#` w opisie PayU może uzupełnić opis BLIK po potwierdzeniu pary. Pole może wskazywać wspólną platformę płatności, więc przypisanie właściwego kontrahenta wymaga osobnej weryfikacji w Firefly.
 
 Nazwa nowego konta może zachować wielkość liter z wyciągu. Jednak kontrola konfliktu traktuje `Example Shop` i `EXAMPLE SHOP` jako tę samą nazwę. Jeśli potencjalne nowe konta pod taką nazwą mają na wyciągu różne numery rachunków, obie propozycje utworzenia trafiają do ręcznej weryfikacji.
 

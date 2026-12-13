@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { OwnTransfer } from '#lib/api/alior-review.js';
+  import { canKeepTransfer } from './own-transfer.js';
 
   let {
     plan,
@@ -22,13 +23,7 @@
   } = $props();
 
   let choice = $state<number | null | undefined>();
-  const keepable = $derived(
-    plan.candidates.filter(
-      (candidate) =>
-        !candidate.marked_duplicate &&
-        (candidate.verified_transfer || candidate.reconciled === false)
-    )
-  );
+  const keepable = $derived(plan.candidates.filter(canKeepTransfer));
   const keepId = $derived(
     choice === undefined
       ? (confirmedKeep ?? (keepable.length === 1 ? keepable[0].id : undefined))
