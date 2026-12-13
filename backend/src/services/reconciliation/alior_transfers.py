@@ -230,6 +230,24 @@ def add_own_transfers(
             )
             if reason:
                 matching[tx.id] = (tx, reason)
+        if len(matching) == 1 and normalize_title(bank.description).startswith(
+            "przelew własny "
+        ):
+            tx, reason = next(iter(matching.values()))
+            counterparty = (
+                tx.destination_account if bank.amount < 0 else tx.source_account
+            )
+            if (
+                reason == _UNVERIFIED_LEG
+                and normalize_title(tx.description) == "przelew własny"
+                and counterparty is not None
+                and normalize_title(counterparty.name) in UNKNOWN_ACCOUNTS
+            ):
+                matching[tx.id] = (
+                    tx,
+                    "The statement identifies both own accounts. Confirm the matching "
+                    "Firefly entry by booking date, amount and direction.",
+                )
         candidates = [
             _candidate(tx, reason, source.id, destination.id)
             for tx, reason in sorted(matching.values(), key=lambda item: item[0].id)

@@ -1,18 +1,26 @@
 from dataclasses import replace
 from decimal import Decimal
 
-from ff_iii_luciferin.domain.models import SimplifiedAccount
+import pytest
+from ff_iii_luciferin.domain.models import AccountType, SimplifiedAccount, TxType
 
+from services.reconciliation.alior_corrections import (
+    CorrectionsChanged,
+    CorrectionSelection,
+    validate_selection,
+)
+from services.reconciliation.alior_descriptions import normalize_alior_description
 from services.reconciliation.alior_proposals import add_alior_proposals
 from tests.services.test_alior_matching import (
     ACCOUNT_NUMBER,
     BLIK,
+    OTHER_NUMBER,
     card_bank,
     card_imported,
     compare,
     operation,
 )
-from tests.services.test_reconciliation import SHOP, transaction
+from tests.services.test_reconciliation import ASSET, SHOP, transaction
 
 PLACEHOLDER = replace(SHOP, name="(unknown destination account)")
 PAYMENT = f"{BLIK} shop.example BPID:AB12"
@@ -156,7 +164,7 @@ def test_blik_matches_a_recipient_from_existing_enrichment_notes_against_the_pdf
 
     (new,) = propose([bank], [current])
     assert new.proposals.counterparty.new_account_name == "EXAMPLE BOOKS LTD"
-    assert new.proposals.counterparty.creation_group == "example books ltd"
+    assert new.proposals.counterparty.creation_group == "EXAMPLE BOOKS LTD"
 
     (ambiguous,) = propose([bank, bank], [current, replace(current, id=22)])
     assert not ambiguous.proposals
@@ -359,6 +367,43 @@ def test_generic_online_blik_with_statement_merchant_requires_explicit_pair_conf
         assert unverified.proposals.counterparty.new_account_name is None
 
 
+def test_vinted_payment_can_enrich_a_raw_online_blik_after_pair_confirmation():
+    bank = operation(
+        f"{BLIK.upper()} {ACCOUNT_NUMBER} VINTED Purchase Vilnius Example Street "
+        "BLIK payment-1234567890###vinted.com/ WEB_PURCHASE",
+        "-7.59",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    tx = payment(description=BLIK, amount=Decimal("7.59"), tags=["booked"])
+    account = SimplifiedAccount(21, "vinted.com", "expense", active=True)
+
+    evidence = normalize_alior_description(bank.description)
+    assert evidence.blik_recipient_details == "vinted purchase vilnius example street"
+    assert evidence.payment_reference is None
+
+    (row,) = propose([bank], [tx], [account])
+
+    assert (row.status, row.reason) == ("balanced_group", "generic_blik")
+    proposal = row.proposals
+    assert proposal.requires_blik_pair_confirmation
+    assert proposal.blik.manual_reason is None
+    assert "##vinted.com" in proposal.blik.description
+    assert "payment-1234567890" not in proposal.blik.description
+    assert proposal.counterparty.manual_reason is None
+    assert [candidate.id for candidate in proposal.counterparty.candidates] == [
+        account.id
+    ]
+    selection = CorrectionSelection(
+        transaction_id=tx.id,
+        revision=proposal.revision,
+        enrich_blik=True,
+        account_id=account.id,
+    )
+    with pytest.raises(CorrectionsChanged, match="Confirm the BLIK pair"):
+        validate_selection(selection, proposal)
+    validate_selection(selection.model_copy(update={"confirm_pair": True}), proposal)
+
+
 def test_distinct_pairs_at_the_same_merchant_share_one_new_account():
     rows = propose(
         [card_bank("ESUS"), replace(card_bank("ESUS"), amount=Decimal("-9"))],
@@ -371,12 +416,97 @@ def test_distinct_pairs_at_the_same_merchant_share_one_new_account():
     )
     counterparty = [row.proposals.counterparty for row in rows]
     assert len(counterparty) == 2
-    assert {item.new_account_name for item in counterparty} == {"esus"}
-    assert {item.creation_group for item in counterparty} == {"esus"}
+    assert {item.new_account_name for item in counterparty} == {"ESUS"}
+    assert {item.creation_group for item in counterparty} == {"ESUS"}
     assert all(item.manual_reason is None for item in counterparty)
 
 
-def test_card_account_choice_requires_exact_candidates_and_a_placeholder():
+def test_different_statement_account_numbers_block_creation_across_case_variants():
+    rows = propose(
+        [
+            operation(
+                f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Example Shop "
+                "Nowa bankowość mobilna Faktura 123",
+                counterparty=ACCOUNT_NUMBER,
+            ),
+            operation(
+                f"PRZELEW KRAJOWY {OTHER_NUMBER} EXAMPLE SHOP "
+                "Nowa bankowość mobilna Faktura 456",
+                "-19",
+                counterparty=OTHER_NUMBER,
+            ),
+        ],
+        [
+            payment(1, description="Faktura 123"),
+            payment(2, description="Faktura 456", amount=Decimal("19")),
+        ],
+    )
+
+    assert len(rows) == 2
+    for row in rows:
+        counterparty = row.proposals.counterparty
+        assert (
+            counterparty.manual_reason
+            == "This name appears with different account numbers."
+        )
+        assert counterparty.creation_group is None
+        assert counterparty.new_account_name is None
+
+
+@pytest.mark.parametrize(
+    ("revenue_names", "expected_names", "can_apply"),
+    [
+        (["Allegro"], ["Allegro"], True),
+        (["Allegro Poznan POL"], ["Allegro Poznan POL"], True),
+        (["Allegro", "Allegro Poznan POL"], ["Allegro", "Allegro Poznan POL"], False),
+        (["Allegro Marketplace"], [], False),
+        ([], [], False),
+    ],
+)
+def test_positive_card_payment_only_suggests_exact_existing_revenue_accounts(
+    revenue_names, expected_names, can_apply
+):
+    bank = replace(card_bank("Allegro"), amount=Decimal("67.77"))
+    current = card_imported(
+        "Allegro",
+        amount=bank.amount,
+        type=TxType.DEPOSIT,
+        source_account=replace(
+            SHOP, type=AccountType.REVENUE, name="(unknown source account)"
+        ),
+        destination_account=ASSET,
+    )
+    accounts = [
+        SimplifiedAccount(20, "Allegro", "expense", active=True),
+        *(
+            SimplifiedAccount(i, name, "revenue", active=True)
+            for i, name in enumerate(revenue_names, 21)
+        ),
+    ]
+
+    (row,) = propose([bank], [current], accounts)
+
+    assert (row.status, row.reason) == ("confirmed", "card_merchant")
+    proposal = row.proposals
+    counterparty = proposal.counterparty
+    assert [candidate.name for candidate in counterparty.candidates] == expected_names
+    assert counterparty.new_account_name is None
+    assert not counterparty.allows_candidate_choice
+    if can_apply:
+        assert counterparty.manual_reason is None
+        validate_selection(
+            CorrectionSelection(
+                transaction_id=current.id,
+                revision=proposal.revision,
+                account_id=counterparty.candidates[0].id,
+            ),
+            proposal,
+        )
+    else:
+        assert counterparty.manual_reason
+
+
+def test_card_account_choice_requires_eligible_candidates_and_a_placeholder():
     bank = card_bank("Example Vending 2")
     current = card_imported("Example Vending 2", destination_account=PLACEHOLDER)
     accounts = [
@@ -403,6 +533,17 @@ def test_card_account_choice_requires_exact_candidates_and_a_placeholder():
     row, _ = propose([bank], [current, duplicate], accounts)
     assert row.proposals.counterparty.preferred_account_id == 21
 
+    distinct_names = [
+        accounts[0],
+        replace(accounts[1], name="Example Vending 2 Poznan POL"),
+    ]
+    (row,) = propose([bank], [current], distinct_names)
+    assert row.proposals.counterparty.preferred_account_id == 21
+    row, _ = propose([bank], [current, history], distinct_names)
+    assert row.proposals.counterparty.preferred_account_id == 22
+    row, _ = propose([bank], [current, duplicate], distinct_names)
+    assert row.proposals.counterparty.preferred_account_id == 21
+
     (single,) = propose([bank], [current], accounts[:1])
     assert single.proposals.counterparty.manual_reason is None
     assert not single.proposals.counterparty.allows_candidate_choice
@@ -417,7 +558,8 @@ def test_card_account_choice_requires_exact_candidates_and_a_placeholder():
         [current],
         [replace(account, name="Example Vending") for account in accounts],
     )
-    assert not partial.proposals.counterparty.allows_candidate_choice
+    assert partial.proposals.counterparty.allows_candidate_choice
+    assert partial.proposals.counterparty.preferred_account_id == 21
 
 
 def test_incomplete_card_company_name_offers_a_short_name_for_confirmation():
@@ -427,7 +569,7 @@ def test_incomplete_card_company_name_offers_a_short_name_for_confirmation():
     (row,) = propose([bank], [current])
     proposal = row.proposals.counterparty
     assert "name appears incomplete" in proposal.manual_reason
-    assert proposal.new_account_name == "example climb"
+    assert proposal.new_account_name == "EXAMPLE CLIMB"
     assert proposal.requires_name_confirmation
 
     legal_name = SimplifiedAccount(
@@ -450,6 +592,27 @@ def test_incomplete_card_company_name_offers_a_short_name_for_confirmation():
     (blocked,) = propose([bank], [current], [inactive])
     assert not blocked.proposals.counterparty.requires_name_confirmation
     assert blocked.proposals.counterparty.new_account_name is None
+
+
+@pytest.mark.parametrize(
+    ("merchant", "mcc"),
+    [("Google GOOGLE*ONE 23M", "7372"), ("Spotify T72Q51B64R", "5815")],
+)
+def test_new_card_account_uses_the_casing_from_the_pdf(merchant, mcc):
+    bank = card_bank(merchant)
+    bank = replace(bank, description=bank.description.replace("5814", mcc))
+    current = card_imported(merchant.lower(), destination_account=PLACEHOLDER)
+
+    (row,) = propose([bank], [current])
+
+    assert row.status == "confirmed"
+    assert row.proposals.mcc.tag == f"mcc-{mcc}"
+    proposal = row.proposals.counterparty
+    assert proposal.new_account_name == merchant
+    assert proposal.creation_group == merchant
+    assert proposal.manual_reason is None
+    assert not proposal.requires_name_confirmation
+    assert f"Counterparty: {merchant}" in proposal.evidence
 
 
 def test_inactive_account_with_full_card_statement_name_blocks_creation():
@@ -494,7 +657,7 @@ def test_p2p_placeholder_can_be_replaced_after_explicit_confirmation_of_one_pair
     proposal = row.proposals.counterparty
     assert proposal.manual_reason is None
     assert proposal.requires_pair_confirmation
-    assert proposal.new_account_name == "example recipient"
+    assert proposal.new_account_name == "Example Recipient"
     assert ACCOUNT_NUMBER not in proposal.evidence
 
     account = SimplifiedAccount(21, "Example Recipient", "expense", active=True)
@@ -540,3 +703,80 @@ def test_domestic_transfer_to_a_known_account_requires_independent_title_evidenc
     assert weak.proposals.counterparty.manual_reason
     (own,) = propose([bank], [current], [replace(shop, type="asset")])
     assert own.proposals is None
+
+
+def test_partial_card_merchants_offer_explicit_account_choice():
+    for merchant, names in (
+        ("TERMY MALTANSKIE 02", ["TERMY MALTANSKIE", "Termy Maltanskie"]),
+        ("SPAR / INTERSPAR", ["SPAR"]),
+    ):
+        accounts = [
+            SimplifiedAccount(30 + index, name, "expense", active=True)
+            for index, name in enumerate(names)
+        ]
+        bank = card_bank(merchant)
+        current = card_imported(merchant, destination_account=PLACEHOLDER)
+        (row,) = propose([bank], [current], accounts)
+        proposal = row.proposals.counterparty
+        assert proposal.allows_candidate_choice
+        assert proposal.preferred_account_id == accounts[0].id
+        assert {candidate.id for candidate in proposal.candidates} == {
+            account.id for account in accounts
+        }
+        assert "partial merchant" in proposal.manual_reason
+        assert proposal.new_account_name is None
+
+        validate_selection(
+            CorrectionSelection(
+                transaction_id=current.id,
+                revision=row.proposals.revision,
+                account_id=accounts[0].id,
+            ),
+            row.proposals,
+        )
+
+        (assigned,) = propose(
+            [bank], [replace(current, destination_account=SHOP)], accounts
+        )
+        assert not assigned.proposals.counterparty.allows_candidate_choice
+        (inactive,) = propose(
+            [bank], [current], [replace(account, active=False) for account in accounts]
+        )
+        assert not inactive.proposals.counterparty.allows_candidate_choice
+
+
+def test_domestic_transfer_prefers_statement_number_over_another_named_account():
+    bank = operation(
+        f"PRZELEW KRAJOWY {ACCOUNT_NUMBER} Orange Polska S.A. "
+        "Nowa Bankowość Mobilna faktura 26110186648939",
+        counterparty=ACCOUNT_NUMBER,
+    )
+    numbered = SimplifiedAccount(
+        30,
+        f"Orange Polska S.A. (PL{ACCOUNT_NUMBER})",
+        "expense",
+        iban=f"PL{ACCOUNT_NUMBER}",
+        active=True,
+    )
+    named = SimplifiedAccount(31, "Orange Polska S.A.", "expense", active=True)
+    current = payment(description="faktura 26110186648939")
+    (row,) = propose([bank], [current], [numbered, named])
+    proposal = row.proposals.counterparty
+    assert proposal.allows_candidate_choice
+    assert proposal.preferred_account_id == numbered.id
+    assert [candidate.id for candidate in proposal.candidates] == [numbered.id]
+    validate_selection(
+        CorrectionSelection(
+            transaction_id=current.id,
+            revision=row.proposals.revision,
+            account_id=numbered.id,
+        ),
+        row.proposals,
+    )
+
+    (weak,) = propose(
+        [bank], [replace(current, description="Other invoice")], [numbered, named]
+    )
+    assert not weak.proposals.counterparty.allows_candidate_choice
+    (inactive,) = propose([bank], [current], [replace(numbered, active=False), named])
+    assert not inactive.proposals.counterparty.allows_candidate_choice

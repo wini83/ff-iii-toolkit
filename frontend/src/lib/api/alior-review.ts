@@ -10,6 +10,8 @@ export type BalanceIssue = components['schemas']['BalanceComparison']['issues'][
 export type MonthlyBalances = components['schemas']['MonthlyBalances'];
 export type OwnTransfer = components['schemas']['AliorOwnTransfer'];
 export type OwnTransferAction = components['schemas']['OwnTransferAction'];
+export type CorrectionSelection = components['schemas']['CorrectionSelection'];
+export type CorrectionOutcome = components['schemas']['CorrectionOutcome'];
 
 export async function uploadStatement(file: File): Promise<StatementPreview> {
   const form = new FormData();
@@ -87,5 +89,35 @@ export async function repairOwnTransfer(previewId: string, action: OwnTransferAc
   );
   if (!response.ok || !data)
     throw normalizeApiError(error, 'Cannot verify the transfer repair', response.status);
+  return data;
+}
+
+export async function applyCorrections(
+  previewId: string,
+  accountId: number,
+  selections: CorrectionSelection[],
+  progressId?: string
+) {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.POST('/api/reconciliation/alior/previews/{preview_id}/corrections', {
+      params: { path: { preview_id: previewId } },
+      body: { account_id: accountId, selections },
+      headers: { ...headers, ...(progressId ? { 'X-Progress-ID': progressId } : {}) }
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot verify the selected corrections', response.status);
+  return data;
+}
+
+export async function getCorrectionProgress(previewId: string, progressId: string) {
+  const { data, error, response } = await apiRequest((api, headers) =>
+    api.GET('/api/reconciliation/alior/previews/{preview_id}/corrections/progress/{progress_id}', {
+      params: { path: { preview_id: previewId, progress_id: progressId } },
+      headers
+    })
+  );
+  if (!response.ok || !data)
+    throw normalizeApiError(error, 'Cannot load correction progress', response.status);
   return data;
 }

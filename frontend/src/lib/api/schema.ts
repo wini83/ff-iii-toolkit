@@ -602,6 +602,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/reconciliation/alior/previews/{preview_id}/corrections': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Apply Statement Corrections */
+    post: operations['apply_statement_corrections_api_reconciliation_alior_previews__preview_id__corrections_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/reconciliation/alior/previews/{preview_id}/corrections/progress/{progress_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Correction Progress */
+    get: operations['correction_progress_api_reconciliation_alior_previews__preview_id__corrections_progress__progress_id__get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/statement-counterparties/accounts': {
     parameters: {
       query?: never;
@@ -1304,6 +1338,8 @@ export interface components {
       counterparty_account_suffixes?: string[];
       /** Notes */
       notes?: string | null;
+      /** Tags */
+      tags?: string[];
     };
     /** AliorMccProposal */
     AliorMccProposal: {
@@ -1412,6 +1448,11 @@ export interface components {
       transaction_id: number;
       /** Page */
       page: number;
+      /**
+       * Revision
+       * @default
+       */
+      revision: string;
       /**
        * Requires Blik Pair Confirmation
        * @default false
@@ -1605,6 +1646,10 @@ export interface components {
       currency: string;
       /** Difference */
       difference: string;
+      /** Tagged Movement */
+      tagged_movement?: string | null;
+      /** Difference Without Tagged */
+      difference_without_tagged?: string | null;
     };
     /** BalanceValue */
     BalanceValue: {
@@ -1863,6 +1908,64 @@ export interface components {
       candidate_count: number;
       /** Review Reason */
       review_reason?: ('title_mismatch' | 'ambiguous' | 'description_normalization') | null;
+    };
+    /** CorrectionBatch */
+    CorrectionBatch: {
+      /** Account Id */
+      account_id: number;
+      /** Selections */
+      selections: components['schemas']['CorrectionSelection'][];
+    };
+    /** CorrectionOutcome */
+    CorrectionOutcome: {
+      /** Transaction Id */
+      transaction_id: number;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: 'applied' | 'rejected' | 'pending_verification' | 'not_processed';
+      /** Detail */
+      detail?: string | null;
+    };
+    /** CorrectionResult */
+    CorrectionResult: {
+      /** Outcomes */
+      outcomes: components['schemas']['CorrectionOutcome'][];
+    };
+    /** CorrectionSelection */
+    CorrectionSelection: {
+      /** Transaction Id */
+      transaction_id: number;
+      /** Revision */
+      revision: string;
+      /**
+       * Enrich Blik
+       * @default false
+       */
+      enrich_blik: boolean;
+      /**
+       * Add Mcc
+       * @default false
+       */
+      add_mcc: boolean;
+      /** Account Id */
+      account_id?: number | null;
+      /**
+       * Create Expense Account
+       * @default false
+       */
+      create_expense_account: boolean;
+      /**
+       * Confirm Pair
+       * @default false
+       */
+      confirm_pair: boolean;
+      /**
+       * Confirm Name
+       * @default false
+       */
+      confirm_name: boolean;
     };
     /** CounterpartyCandidate */
     CounterpartyCandidate: {
@@ -4330,6 +4433,79 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['OwnTransferResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  apply_statement_corrections_api_reconciliation_alior_previews__preview_id__corrections_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'x-progress-id'?: string | null;
+      };
+      path: {
+        preview_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CorrectionBatch'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CorrectionResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  correction_progress_api_reconciliation_alior_previews__preview_id__corrections_progress__progress_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        preview_id: string;
+        progress_id: string;
+      };
+      cookie?: {
+        access_token?: string | null;
+      };
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CorrectionResult'];
         };
       };
       /** @description Validation Error */

@@ -217,6 +217,7 @@ def test_transfer_uses_counterparty_on_correct_side_and_name_is_secondary(
     assert firefly.counterparty_account_suffixes == [ACCOUNT_NUMBER[-4:]]
     assert firefly.type == tx.type
     assert firefly.notes == tx.notes
+    assert firefly.tags == tx.tags
 
     metadata[SHOP.id] = replace(metadata[SHOP.id], account_number=OTHER_NUMBER)
     result = compare([bank], [tx], metadata)

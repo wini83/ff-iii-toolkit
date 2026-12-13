@@ -1,6 +1,7 @@
 """Authenticated review and repair of Alior statement operations."""
 
 import asyncio
+from contextlib import suppress
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -10,6 +11,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -24,6 +26,15 @@ from starlette.concurrency import run_in_threadpool
 from api.deps_services import get_firefly_client
 from services.guards import require_active_user
 from services.infrastructure.redis_previews import PreviewLimitReached, PreviewNotFound
+from services.matching_cache.backend import MatchCacheUnavailable
+from services.reconciliation.alior_corrections import (
+    ALIOR_WRITE_LOCK,
+    CORRECTIONS_TIMEOUT_SECONDS,
+    CorrectionBatch,
+    CorrectionResult,
+    CorrectionsChanged,
+    apply_corrections,
+)
 from services.reconciliation.alior_pdf import (
     AliorOperation,
     AliorPdfParseError,
@@ -44,6 +55,7 @@ from services.reconciliation.alior_transfers import (
     apply_own_transfer,
     transfer_candidate_revision,
 )
+from services.snapshot.redis_store import SnapshotStoreUnavailable
 from settings import settings
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
@@ -246,9 +258,7 @@ async def repair_own_transfer(
     try:
         # A transfer may be visible on either bank's preview. Serialize these
         # repairs across statement previews for the configured Firefly server.
-        async with store.redis.lock(
-            "ff-iii-toolkit:alior-transfer-write", timeout=60, blocking=False
-        ):
+        async with store.redis.lock(ALIOR_WRITE_LOCK, timeout=60, blocking=False):
             async with asyncio.timeout(45):
                 review = await compare_alior_statement(
                     client, entry.statement, account_id=body.account_id
@@ -334,3 +344,86 @@ async def repair_own_transfer(
     except RedisError as exc:
         raise HTTPException(503, "Transfer repair is temporarily unavailable.") from exc
     return OwnTransferResult(kept_id=body.keep_id, marked_id=body.duplicate_id)
+
+
+@router.post("/previews/{preview_id}/corrections")
+async def apply_statement_corrections(
+    preview_id: UUID,
+    body: CorrectionBatch,
+    user: User,
+    store: Store,
+    request: Request,
+    x_progress_id: Annotated[UUID | None, Header()] = None,
+) -> CorrectionResult:
+    entry = await owned_preview(store, preview_id, user)
+    client = review_client()
+
+    async def progress(result: CorrectionResult) -> None:
+        if x_progress_id is not None:
+            with suppress(RedisError, TimeoutError):
+                async with asyncio.timeout(0.1):
+                    await store.redis.set(
+                        f"alior-corrections:{user}:{preview_id}:{x_progress_id}",
+                        result.model_dump_json(),
+                        ex=300,
+                    )
+
+    try:
+        # Include preview validation, progress checkpoints and cache invalidation.
+        async with store.redis.lock(
+            ALIOR_WRITE_LOCK, timeout=CORRECTIONS_TIMEOUT_SECONDS + 45, blocking=False
+        ):
+            async with asyncio.timeout(20):
+                review = await compare_alior_statement(
+                    client, entry.statement, account_id=body.account_id
+                )
+            result = await apply_corrections(
+                client,
+                store.redis,
+                review.comparison.rows if review.comparison else [],
+                body.selections,
+                progress=progress if x_progress_id is not None else None,
+            )
+            if snapshot := getattr(request.app.state, "snapshot_store", None):
+                with suppress(RedisError, SnapshotStoreUnavailable, TimeoutError):
+                    async with asyncio.timeout(2):
+                        await snapshot.invalidate()
+            if matching := getattr(request.app.state, "matching_backend", None):
+                with suppress(RedisError, MatchCacheUnavailable, TimeoutError):
+                    async with asyncio.timeout(2):
+                        await matching.invalidate_all()
+            return result
+    except InvalidReviewAccount as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except CorrectionsChanged as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LockError as exc:
+        raise HTTPException(409, "Another statement update is in progress.") from exc
+    except FireflyAPIError as exc:
+        raise HTTPException(502, "Could not verify the current Firefly data.") from exc
+    except TimeoutError as exc:
+        raise HTTPException(504, "Timed out checking the Firefly data.") from exc
+    except RedisError as exc:
+        raise HTTPException(
+            503, "Statement updates are temporarily unavailable."
+        ) from exc
+
+
+@router.get("/previews/{preview_id}/corrections/progress/{progress_id}")
+async def correction_progress(
+    preview_id: UUID, progress_id: UUID, user: User, store: Store
+) -> CorrectionResult:
+    await owned_preview(store, preview_id, user)
+    try:
+        payload = await store.redis.get(
+            f"alior-corrections:{user}:{preview_id}:{progress_id}"
+        )
+    except RedisError as exc:
+        raise HTTPException(
+            503, "Correction progress is temporarily unavailable."
+        ) from exc
+    return (
+        CorrectionResult.model_validate_json(payload)
+        if payload
+        else CorrectionResult(outcomes=[])
+    )

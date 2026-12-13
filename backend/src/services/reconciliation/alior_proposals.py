@@ -1,5 +1,7 @@
 """Build read-only correction proposals from an Alior comparison."""
 
+import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from decimal import Decimal
@@ -11,6 +13,7 @@ from services.domain.transaction import TxTag
 from services.mappers.firefly import tx_from_ff_tx
 from services.reconciliation.alior_descriptions import (
     AliorDescriptionEvidence,
+    has_matching_card_merchant,
     normalize_alior_description,
 )
 from services.reconciliation.alior_matching import (
@@ -23,6 +26,7 @@ from services.reconciliation.alior_matching import (
     has_matching_transfer_title,
 )
 from services.reconciliation.alior_pdf import AliorOperation
+from services.reconciliation.alior_transfers import transfer_candidate_revision
 from services.reconciliation.matching import UNKNOWN_ACCOUNTS, normalize_title
 from services.statement_counterparties import (
     NON_COUNTERPARTY_TYPES,
@@ -49,6 +53,22 @@ _BLIK_COMPANY_SUFFIX = re.compile(
     r" (?:ltd\.?|limited|sp\. z o\.o\.|spółka z ograniczoną odpowiedzialnością)$"
 )
 _BLIK_BRAND_SEPARATORS = str.maketrans("", "", " -")
+
+
+def proposal_revision(
+    bank: AliorOperation, proposal: AliorTransactionProposals, tx: SimplifiedTx
+) -> str:
+    data = json.dumps(
+        [
+            transfer_candidate_revision(tx),
+            tx.source_account.name if tx.source_account else None,
+            tx.destination_account.name if tx.destination_account else None,
+            bank.description,
+            proposal.model_dump(mode="json", exclude={"revision"}),
+        ],
+        sort_keys=True,
+    )
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def _mcc_proposal(code: str, tags: list[str]) -> AliorMccProposal | None:
@@ -219,6 +239,12 @@ def _blik_proposal(
     )
 
 
+def _card_display_name(evidence: AliorDescriptionEvidence, merchant: str) -> str:
+    parts = (evidence.counterparty_display_name or "").split()
+    prefix = " ".join(parts[: len(merchant.split())])
+    return prefix if normalize_title(prefix) == merchant else merchant
+
+
 def _counterparty_proposal(
     bank: AliorOperation,
     evidence: AliorDescriptionEvidence,
@@ -256,7 +282,16 @@ def _counterparty_proposal(
 
     merchant = None
     domain = None
-    if outgoing and evidence.kind == "card" and evidence.card_merchant:
+    if (
+        evidence.kind == "card"
+        and evidence.card_merchant
+        and (
+            outgoing
+            or (
+                manual_reason is None and has_matching_card_merchant(evidence, imported)
+            )
+        )
+    ):
         merchant = imported.card_merchant or evidence.card_merchant
     elif outgoing and evidence.kind == "blik_online":
         domain = evidence.payment_domain
@@ -266,7 +301,11 @@ def _counterparty_proposal(
             and not evidence.has_conflicting_payment_domains
         ):
             domain = imported.payment_domain
-    name = merchant or blik_recipient or domain or evidence.counterparty_name
+    name = (
+        _card_display_name(evidence, merchant)
+        if merchant
+        else blik_recipient or domain or evidence.counterparty_display_name
+    )
     if not name and not number:
         if evidence.has_conflicting_payment_domains:
             return AliorCounterpartyProposal(
@@ -287,11 +326,14 @@ def _counterparty_proposal(
         details.append(f"Counterparty: {name}")
     if number:
         details.append(f"Statement account •••• {number[-4:]}")
-    if evidence.kind == "card" and evidence.card_merchant != name:
-        details.append(f"Statement merchant: {evidence.card_merchant}")
+    if merchant and evidence.card_merchant != merchant:
+        details.append(f"Statement merchant: {evidence.counterparty_display_name}")
 
     named = by_name.get(normalize_title(name or ""), [])
     candidates = numbered if number else named
+    if not outgoing and merchant and evidence.card_merchant != merchant:
+        # A card credit can use either exact spelling, but only a revenue account.
+        candidates = [*candidates, *by_name.get(evidence.card_merchant or "", [])]
     if domain:
         recipient_key = normalize_title(blik_recipient) if blik_recipient else None
         historical = blik_history.get((domain, recipient_key), {})
@@ -316,8 +358,9 @@ def _counterparty_proposal(
         if eligible_counterparty(account, outgoing)
     ]
     exact_card_match = False
+    partial_card_choice = False
     shortened_card_name = False
-    if merchant and evidence.kind == "card":
+    if outgoing and merchant:
         statement_merchant = evidence.card_merchant or merchant
         matches = card_candidates(
             merchant, statement_merchant, expense_names, card_history
@@ -356,15 +399,18 @@ def _counterparty_proposal(
             ]
             if alias_targets or not matches:
                 targets = alias_targets
-                name = short_name
+                name = _card_display_name(evidence, short_name)
                 shortened_card_name = True
         if matches and not exact and not shortened_card_name:
+            partial_card_choice = manual_reason is None and bool(targets)
             manual_reason = manual_reason or "Only partial merchant names match."
 
     expected_type = "expense" if outgoing else "revenue"
+    numbered_account_choice = False
     if number and name:
         competing = {account.id for account in named if account.type == expected_type}
         if competing - {account.id for account in numbered}:
+            numbered_account_choice = manual_reason is None and bool(targets)
             manual_reason = (
                 manual_reason
                 or "The statement name and account number point to different accounts."
@@ -402,14 +448,31 @@ def _counterparty_proposal(
         and restriction is None
     )
     allows_candidate_choice = (
-        exact_card_match
-        and len(targets) > 1
-        and not has_existing_assignment
-        and manual_reason is None
-        and restriction is None
-    ) or (requires_name_confirmation and bool(targets))
+        (
+            exact_card_match
+            and len(targets) > 1
+            and not has_existing_assignment
+            and manual_reason is None
+            and restriction is None
+        )
+        or (
+            (partial_card_choice or numbered_account_choice)
+            and not inactive
+            and not has_existing_assignment
+            and restriction is None
+        )
+        or (requires_name_confirmation and bool(targets))
+    )
+    target_names = {target.name for target in targets}
+    has_case_variants = len({name.casefold() for name in target_names}) < len(
+        target_names
+    )
     if len(targets) > 1 and not requires_name_confirmation:
-        manual_reason = manual_reason or "Several Firefly accounts match this evidence."
+        manual_reason = manual_reason or (
+            "Matching Firefly accounts differ only in letter case. Choose the destination account."
+            if has_case_variants and allows_candidate_choice
+            else "Several Firefly accounts match this evidence."
+        )
 
     manual_reason = manual_reason or restriction
     if (
@@ -446,7 +509,7 @@ def _counterparty_proposal(
             targets, key=lambda account: (account.name.casefold(), account.id)
         ),
         new_account_name=new_name,
-        creation_group=normalize_title(new_name) if new_name else None,
+        creation_group=new_name,
         manual_reason=manual_reason,
     )
 
@@ -603,7 +666,10 @@ def add_alior_proposals(
                 if evidence.kind == "domestic_transfer"
                 else ""
             )
-            creations[counterparty.creation_group].append((number, counterparty))
+            # Compare evidence across spelling variants without changing the new account name.
+            creations[normalize_title(counterparty.creation_group)].append(
+                (number, counterparty)
+            )
 
     for group in creations.values():
         if len({number for number, _ in group if number}) > 1:
@@ -615,3 +681,9 @@ def add_alior_proposals(
                 proposal.creation_group = None
                 proposal.requires_pair_confirmation = False
                 proposal.requires_name_confirmation = False
+
+    for row in rows:
+        if (proposal := row.proposals) is not None:
+            proposal.revision = proposal_revision(
+                row.bank[0], proposal, txs[proposal.transaction_id]
+            )
