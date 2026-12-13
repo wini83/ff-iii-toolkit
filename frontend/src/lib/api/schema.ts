@@ -2401,6 +2401,8 @@ export interface components {
       transactions: components['schemas']['SimplifiedTx'][];
       /** Categories */
       categories: components['schemas']['SimplifiedCategory'][];
+      /** Firefly Url */
+      firefly_url?: string | null;
     };
     /**
      * SecretType

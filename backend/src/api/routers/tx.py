@@ -15,6 +15,7 @@ from services.categorization.service import CategorySuggestionService
 from services.exceptions import ExternalServiceFailed, TransactionNotFound
 from services.guards import require_active_user
 from services.tx_application_service import TxApplicationService
+from settings import settings
 
 router = APIRouter(
     prefix="/api/tx", tags=["transactions"], dependencies=[Depends(require_active_user)]
@@ -47,7 +48,7 @@ async def get_screening_month(
         raise HTTPException(status_code=502, detail=str(e)) from e
     if response is None:
         raise HTTPException(status_code=204)
-    return response
+    return response.model_copy(update={"firefly_url": settings.FIREFLY_URL})
 
 
 @router.post(

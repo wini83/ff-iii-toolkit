@@ -13,6 +13,7 @@
     getCategorySuggestions
   } from '#lib/api/tx.js';
   import type { operations, components } from '#lib/api/schema.js';
+  import { fireflyTransactionLink } from '#lib/firefly.js';
 
   type ScreeningMonthResponse =
     operations['get_screening_month_api_tx_screening_get']['responses'][200]['content']['application/json'];
@@ -65,6 +66,8 @@
 
   $: currentTx = data?.transactions[cursor] ?? null;
   $: currentTxId = currentTx ? toIdString(currentTx.id) : null;
+  $: currentTxLink = currentTx && fireflyTransactionLink(data?.firefly_url, currentTx.id);
+  $: currentNotes = currentTx?.notes?.replaceAll('\\n', '\n').trim();
   $: progressValue = data ? initialCount - data.remaining : 0;
   $: currentCategoryName = currentTx?.category?.trim() ?? '';
   $: normalizedCurrentCategoryName = currentCategoryName.toLowerCase();
@@ -90,15 +93,6 @@
       maximumFractionDigits: 20
     }).format(amount);
     return `${formatted} ${safeSymbol}${safeSymbol === safeCode ? '' : ` (${safeCode})`}`;
-  }
-
-  function splitNotesLines(notes: string | null | undefined) {
-    if (!notes || !notes.trim()) return [];
-    return notes
-      .replaceAll('\\n', '\n')
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
   }
 
   function ensureCategoryState(txId: string | number) {
@@ -475,7 +469,19 @@
             <div
               class="text-base-content/70 mb-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
             >
-              <span class="toolkit-data">Transaction #{currentTx.id}</span>
+              {#if currentTxLink}
+                <a
+                  class="link toolkit-data"
+                  href={currentTxLink}
+                  target="_blank"
+                  rel="external noopener noreferrer"
+                  aria-label="Open transaction #{currentTx.id} in Firefly"
+                >
+                  Transaction #{currentTx.id} ↗
+                </a>
+              {:else}
+                <span class="toolkit-data">Transaction #{currentTx.id}</span>
+              {/if}
               <time class="toolkit-data" datetime={currentTx.date}>{currentTx.date}</time>
               <span>{currentTx.type}</span>
             </div>
@@ -559,10 +565,62 @@
           </div>
         </section>
 
-        <section
-          aria-label="Category suggestions"
-          class="border-base-300 border-b px-3 py-3 sm:px-4"
-        >
+        {#if currentTx.source_account || currentTx.destination_account || currentTx.tags?.length || currentNotes}
+          <section
+            aria-label="Transaction details"
+            class="border-base-300 space-y-3 border-b p-3 text-sm sm:p-4"
+          >
+            {#if currentTx.source_account || currentTx.destination_account}
+              <div class="grid min-w-0 gap-3 sm:grid-cols-2">
+                {#each [{ label: 'Source', account: currentTx.source_account }, { label: 'Destination', account: currentTx.destination_account }] as item}
+                  <details class="min-w-0">
+                    <summary class="cursor-pointer text-sm wrap-anywhere">
+                      <span class="text-base-content/70 text-xs">{item.label}</span> · {item.account
+                        ?.name || (item.account ? `Account #${item.account.id}` : 'Not provided')}
+                    </summary>
+                    {#if item.account}
+                      <dl class="text-base-content/70 mt-2 space-y-1 text-xs">
+                        <div>
+                          <dt class="inline">Account ID:</dt>
+                          <dd class="toolkit-data inline">{item.account.id}</dd>
+                        </div>
+                        <div>
+                          <dt class="inline">Type:</dt>
+                          <dd class="inline">{item.account.type}</dd>
+                        </div>
+                        <div>
+                          <dt class="inline">IBAN:</dt>
+                          <dd class="toolkit-data inline">{item.account.iban || 'Not provided'}</dd>
+                        </div>
+                      </dl>
+                    {/if}
+                  </details>
+                {/each}
+              </div>
+            {/if}
+            {#if currentNotes}
+              <div>
+                <h4 class="text-xs font-medium">Notes</h4>
+                <p class="text-base-content/70 mt-1 wrap-anywhere whitespace-pre-wrap">
+                  {currentNotes}
+                </p>
+              </div>
+            {/if}
+            {#if currentTx.tags?.length}
+              <ul class="flex flex-wrap items-center gap-1.5" aria-label="Transaction tags">
+                {#each currentTx.tags as tag}
+                  <li
+                    class={`badge badge-sm h-auto min-h-5 max-w-full py-0.5 wrap-anywhere whitespace-normal ${isPrimary(tag) ? 'badge-primary' : 'badge-outline'}`}
+                  >
+                    {tag}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </section>
+        {/if}
+
+        <section aria-label="Category suggestions" class="px-3 py-3 sm:px-4">
           <h4 class="text-xs font-semibold">Category suggestions</h4>
           {#if categorySuggestionsLoading}
             <p class="text-base-content/70 mt-2 text-xs" role="status">Loading suggestions…</p>
@@ -610,59 +668,6 @@
                 </li>
               {/each}
             </ul>
-          {/if}
-        </section>
-
-        <section aria-label="Transaction details" class="space-y-3 p-3 text-sm sm:p-4">
-          {#if currentTx.source_account || currentTx.destination_account}
-            <div class="grid min-w-0 gap-3 sm:grid-cols-2">
-              {#each [{ label: 'Source', account: currentTx.source_account }, { label: 'Destination', account: currentTx.destination_account }] as item}
-                <details class="min-w-0">
-                  <summary class="cursor-pointer text-sm wrap-anywhere">
-                    <span class="text-base-content/70 text-xs">{item.label}</span> · {item.account
-                      ?.name || (item.account ? `Account #${item.account.id}` : 'Not provided')}
-                  </summary>
-                  {#if item.account}
-                    <dl class="text-base-content/70 mt-2 space-y-1 text-xs">
-                      <div>
-                        <dt class="inline">Account ID:</dt>
-                        <dd class="toolkit-data inline">{item.account.id}</dd>
-                      </div>
-                      <div>
-                        <dt class="inline">Type:</dt>
-                        <dd class="inline">{item.account.type}</dd>
-                      </div>
-                      <div>
-                        <dt class="inline">IBAN:</dt>
-                        <dd class="toolkit-data inline">{item.account.iban || 'Not provided'}</dd>
-                      </div>
-                    </dl>
-                  {/if}
-                </details>
-              {/each}
-            </div>
-          {/if}
-          {#if currentTx.tags?.length}
-            <div class="flex flex-wrap items-center gap-1.5" aria-label="Transaction tags">
-              <span class="text-base-content/70 mr-1 text-xs">Tags</span>
-              {#each currentTx.tags as tag}
-                <span
-                  class={`badge badge-sm h-auto min-h-5 max-w-full py-0.5 wrap-anywhere whitespace-normal ${isPrimary(tag) ? 'badge-primary' : 'badge-outline'}`}
-                >
-                  {tag}
-                </span>
-              {/each}
-            </div>
-          {/if}
-          {#if splitNotesLines(currentTx.notes).length > 0}
-            <details>
-              <summary class="cursor-pointer text-xs font-medium">
-                Notes ({splitNotesLines(currentTx.notes).length})
-              </summary>
-              <div class="text-base-content/70 mt-2 space-y-1 text-sm wrap-anywhere">
-                {#each splitNotesLines(currentTx.notes) as line}<p>{line}</p>{/each}
-              </div>
-            </details>
           {/if}
         </section>
       </article>
