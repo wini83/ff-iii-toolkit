@@ -41,6 +41,10 @@ TITLE = "spłata karty kredytowej 1234xxxxxxxx9876"
         "single",
         "own-placeholder",
         "own-ambiguous",
+        "own-standing-order",
+        "own-standing-order-reconciled",
+        "own-standing-order-other-title",
+        "own-standing-order-ambiguous",
         "fx",
         "currency",
         "booking",
@@ -55,6 +59,13 @@ TITLE = "spłata karty kredytowej 1234xxxxxxxx9876"
 def test_credit_card_repair_uses_the_statement_account_and_verifies_writes(
     monkeypatch, variant
 ):
+    single_eligible = {"single", "own-placeholder", "own-standing-order"}
+    standing_order_blockers = {
+        "own-standing-order-reconciled": "A candidate has already been reconciled.",
+        "own-standing-order-other-title": "Another entry needs independent evidence before choosing this transfer.",
+        "own-standing-order-ambiguous": "Another entry needs independent evidence before choosing this transfer.",
+    }
+
     async def exercise():
         statement = AliorStatement(
             "0" * 26,
@@ -86,21 +97,36 @@ def test_credit_card_repair_uses_the_statement_account_and_verifies_writes(
                 tags=["imported"],
             ),
         }
-        if variant in {"single", "own-placeholder", "own-ambiguous"}:
+        if variant == "single" or variant.startswith("own-"):
             del entries[11]
-        if variant in {"own-placeholder", "own-ambiguous"}:
+        if variant.startswith("own-"):
+            header = (
+                "ZLECENIE STAŁE"
+                if variant.startswith("own-standing-order")
+                else "PRZELEW WŁASNY"
+            )
+            title = (
+                "Regular payment"
+                if variant == "own-standing-order-other-title"
+                else "Przelew własny"
+            )
             statement = replace(
                 statement,
                 operations=(
                     replace(
                         statement.operations[0],
-                        description=f"PRZELEW WŁASNY {ACCOUNT_NUMBER} Mariusz Wincior "
-                        "Nowa Bankowość Mobilna Przelew własny",
+                        description=f"{header} {ACCOUNT_NUMBER} Przelew własny "
+                        f"Nowa Bankowość Mobilna {title}",
                     ),
                 ),
             )
-            entries[10] = replace(entries[10], description="Przelew własny")
-            if variant == "own-ambiguous":
+            entries[10] = replace(
+                entries[10],
+                description="Przelew własny",
+                reconciled=variant == "own-standing-order-reconciled",
+                tags=["booked"],
+            )
+            if variant in {"own-ambiguous", "own-standing-order-ambiguous"}:
                 entries[12] = replace(entries[10], id=12, transaction_journal_id=112)
         if variant == "booking":
             entries[11] = replace(entries[11], date=DAY + timedelta(days=1))
@@ -246,16 +272,19 @@ def test_credit_card_repair_uses_the_statement_account_and_verifies_writes(
                 ] == [10]
                 return
 
-            if variant not in {"two", "single", "own-placeholder"}:
+            if variant not in single_eligible | {"two"}:
                 assert plan["manual_reason"]
+                if variant in standing_order_blockers:
+                    assert plan["manual_reason"] == standing_order_blockers[variant]
                 assert (
                     await api.post(f"{path}/own-transfers", json=request)
                 ).status_code == 409
                 firefly.update_transaction.assert_not_awaited()
                 return
 
-            if variant in {"single", "own-placeholder"}:
+            if variant in single_eligible:
                 assert [candidate["id"] for candidate in plan["candidates"]] == [10]
+                assert plan["manual_reason"] is None
                 response = await api.post(f"{path}/own-transfers", json=request)
                 assert response.status_code == 200, response.text
                 assert entries[10].type == TxType.TRANSFER
