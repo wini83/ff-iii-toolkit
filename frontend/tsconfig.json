@@ -12,5 +12,10 @@
     "strict": true,
     "moduleResolution": "bundler"
   },
-  "exclude": ["node_modules", "build", "test-results", "playwright-report"]
+  "exclude": ["node_modules", "build", "test-results", "playwright-report"],
+  "contentMappers": [
+    {
+      "package": "@sveltejs/ts-content-mapper"
+    }
+  ]
 }

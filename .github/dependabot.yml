@@ -27,6 +27,11 @@ updates:
       prefix-development: build
       include: scope
     open-pull-requests-limit: 5
+    # Keep TypeScript 6 for typescript-eslint until its TS 7 support is ready.
+    # The native TypeScript 7 compiler is updated separately via @typescript/native.
+    ignore:
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       frontend-non-major:
         update-types:
