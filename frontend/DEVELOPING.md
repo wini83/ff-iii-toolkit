@@ -9,6 +9,16 @@ npm run dev
 npm run dev -- --open
 ```
 
+## Type checking and linting
+
+`npm run check` (and `npm run check:watch`) uses the TypeScript 7 native compiler
+via the `@typescript/native` npm alias and the Svelte content mapper.
+The regular `typescript` dependency stays on version 6 for the legacy
+JavaScript compiler API required by `typescript-eslint`. `npm run lint`
+continues to run all existing ESLint rules. Once the ESLint toolchain supports
+TypeScript 7 directly, remove the alias, `--tsgo` flags and the corresponding
+Dependabot major-version exclusion. Keep the Svelte content mapper enabled.
+
 ## Building
 
 To create a production version of your app:
